@@ -62,6 +62,8 @@ main { padding-bottom: 54px; }
 .legend { margin-top: 8px; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); scrollbar-color: #aaa299 #eeeae3; background: var(--white); }
 .matrix { width: 100%; min-width: 750px; border-collapse: separate; border-spacing: 0; table-layout: fixed; text-align: left; }
+.matrix-empty { min-width: 0; }
+.matrix tbody tr { height: 61px; }
 .matrix th, .matrix td { padding: 0; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); }
 .matrix tr > :last-child { border-right: 0; }
 .matrix tr:last-child td, .matrix tbody tr:last-child th { border-bottom: 0; }
@@ -74,7 +76,6 @@ main { padding-bottom: 54px; }
 .matrix-cell:focus-visible { outline-offset: -3px; }
 .matrix-cell strong { max-width: 100%; font-size: .87rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .matrix-cell em { color: var(--accent); font: normal .8rem / 1.7 var(--mono); }
-.empty-cell { display: block; text-align: center; color: #777167; padding: 17px 4px; }
 .page-heading { display: flex; justify-content: space-between; align-items: end; gap: 12px; margin: 27px 0 15px; }
 .page-heading h1 { font-size: clamp(1.8rem, 4vw, 3rem); margin-bottom: 5px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(285px, 100%), 1fr)); gap: 10px; }
@@ -121,6 +122,7 @@ dialog::backdrop { background: #1e1b167a; }
   .project-strip { gap: 16px; }
   .project-link { padding-block: 10px 7px; }
   .matrix thead th:first-child { width: 111px; }
+  .matrix tbody tr { height: 57px; }
   .row-person { min-height: 57px; }
   .section-head { margin-top: 17px; }
 }
@@ -138,7 +140,7 @@ dialog::backdrop { background: #1e1b167a; }
 .checklist { list-style: none; margin: 4px 0 0; padding: 0; }
 .checklist li { display: grid; grid-template-columns: 18px 1fr; gap: 6px; align-items: baseline; overflow-wrap: anywhere; }
 .checklist .mark { color: var(--accent); }
-.form-week { color: var(--muted); font-size: .84rem; }
+.form-week, .local-hint { color: var(--muted); font-size: .84rem; }
 
 .roster-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 18px; }
 .roster-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); background: var(--white); }

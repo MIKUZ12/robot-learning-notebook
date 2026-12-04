@@ -22,6 +22,7 @@ const mediaTypes = {
   video: ['video/mp4', 'video/webm']
 };
 let mediaPickerTarget;
+let localDatabase;
 const personPicker = document.querySelector('#person-picker');
 const keyStorage = 'robot-notebook-team-key';
 const personStorage = 'robot-notebook-team-member';
@@ -44,6 +45,8 @@ function monday(date) { return offset(date, -((date.getUTCDay() + 6) % 7)); }
 const currentWeek = iso(monday(dateAt(dateParts.format(new Date()))));
 const initialWeek = urlParams.get('week');
 let week = /^\d{4}-\d{2}-\d{2}$/.test(initialWeek ?? '') && !isNaN(dateAt(initialWeek)) ? iso(monday(dateAt(initialWeek))) : currentWeek;
+const localWorkspace = !workspaceKey;
+const localStoragePrefix = 'robot-notebook-local:';
 let state;
 let requestNumber = 0;
 let editing;
@@ -72,9 +75,12 @@ function visibleItems(kind) {
   return state[kind].filter((item) => item.active !== false || records().some((entry) => entry[id] === item.id));
 }
 
+function localItems(key) {
+  return JSON.parse(sessionStorage.getItem(localStoragePrefix + key) || '[]');
+}
+
 function getRoute() {
   const [view, id] = location.hash.slice(1).split('/');
-  if (!workspaceKey && view !== 'help') return { view: 'matrix' };
   return { view: view || 'matrix', id };
 }
 
@@ -114,13 +120,6 @@ async function load() {
     renderHelp();
     return;
   }
-  if (!workspaceKey) {
-    topbar.hidden = true;
-    renderNav('matrix');
-    main.innerHTML = matrix();
-    document.title = '项目进展 · manifold-sz';
-    return;
-  }
   topbar.hidden = false;
   renderNav(view);
   state = undefined;
@@ -128,7 +127,9 @@ async function load() {
   write.hidden = true;
   main.innerHTML = '<p class="message" role="status">正在加载团队周报…</p>';
   try {
-    const result = await api('/api/state?week=' + week);
+    const result = localWorkspace
+      ? { projects: localItems('projects'), members: localItems('members'), entries: localItems(week), deletedEntries: localItems('trash:' + week) }
+      : await api('/api/state?week=' + week);
     if (serial !== requestNumber) return;
     state = { ...result, memberId: selectMember(result.members) };
     render();
@@ -142,8 +143,7 @@ async function load() {
 
 function renderNav(view) {
   const link = (key, label) => '<a class="nav-link" href="#' + key + '"' + current(view === key) + '>' + label + '</a>';
-  const teamLinks = workspaceKey ? link('mine', '成员周报') + link('scores', '评分汇总') + link('manage', '管理') : '';
-  nav.innerHTML = link('matrix', '项目进展') + teamLinks + link('help', '使用指南');
+  nav.innerHTML = link('matrix', '项目进展') + link('mine', '成员周报') + link('scores', '评分汇总') + link('manage', '管理') + link('help', '使用指南');
   backToMatrix.hidden = view === 'matrix';
 }
 
@@ -155,24 +155,28 @@ function projectStrip(id) {
 }
 
 function matrix() {
-  const heading = '<header class="report-heading"><h1>项目周报</h1><p>按项目和成员查看每周进展。</p></header>';
-  const sectionHeading = '<section><div class="section-head"><h2>周进展矩阵</h2></div>';
-  if (!workspaceKey) {
-    return heading + sectionHeading + '<p class="message">请使用团队分享的填写链接查看和填写周报。</p></section>';
-  }
   const projects = visibleItems('projects');
-  const rows = visibleItems('members').map((member) => '<tr><th scope="row"><a class="row-person" href="#member/' + h(member.id) + '">' + h(member.name) + '</a></th>' +
-    projects.map((project) => {
+  const members = visibleItems('members');
+  const columns = projects.length ? projects : [null, null, null];
+  const rows = (members.length ? members : [null, null, null]).map((member) => {
+    const person = member ? '<a class="row-person" href="#member/' + h(member.id) + '">' + h(member.name) + '</a>' : '';
+    const cells = columns.map((project) => {
+      if (!member || !project) return '<td></td>';
       const row = find(member.id, project.id);
-      if (!row && (member.id !== state.memberId || member.active === false || project.active === false)) return '<td><span class="empty-cell" aria-label="未填写">—</span></td>';
+      if (!row && (member.id !== state.memberId || member.active === false || project.active === false)) return '<td></td>';
       const act = !row ? 'data-edit="' + project.id + '"' : 'data-go="#record/' + member.id + '/' + project.id + '"';
       return '<td><button type="button" class="matrix-cell cell-button" ' + act + ' aria-label="' + h(member.name + ' · ' + project.name + (row ? ' · 查看进展' : ' · 填写进展')) + '">' +
-        (row ? '<strong>' + h(row.progress.split('\n')[0]) + '</strong><em>' + (row.total ? row.done + '/' + row.total + ' · ' + percent(row.done, row.total) : '待评分') + '</em>' : '<em>＋ 填写进展</em>') + '</button></td>';
-    }).join('') + '</tr>').join('');
-  return heading + projectStrip() + sectionHeading +
-    '<div class="table-wrap" tabindex="0" aria-label="可横向滚动的周进展矩阵"><table class="matrix"><thead><tr><th scope="col">成员</th>' +
-    projects.map((project) => '<th scope="col"><a href="#project/' + project.id + '">' + h(project.name) + '</a></th>').join('') + '</tr></thead><tbody>' +
-    rows + '</tbody></table></div><p class="legend">— 表示未填写。完成率按周报中的任务清单计算。</p></section>';
+        (row ? '<strong>' + h(row.progress.split('\n')[0]) + '</strong><em>' + (row.total ? row.done + '/' + row.total + ' · ' + percent(row.done, row.total) : '待评分') + '</em>' : '') + '</button></td>';
+    }).join('');
+    return '<tr><th scope="row">' + person + '</th>' + cells + '</tr>';
+  }).join('');
+  const headings = projects.length
+    ? projects.map((project) => '<th scope="col"><a href="#project/' + h(project.id) + '">' + h(project.name) + '</a></th>').join('')
+    : '<th scope="col">项目</th><th scope="col"></th><th scope="col"></th>';
+  return '<header class="report-heading"><h1>项目周报</h1><p>按项目和成员查看每周进展。</p></header>' + (projects.length ? projectStrip() : '') +
+    '<section><div class="section-head"><h2>周进展矩阵</h2></div>' +
+    '<div class="table-wrap" tabindex="0" aria-label="周进展矩阵"><table class="matrix' + (projects.length ? '' : ' matrix-empty') + '"><thead><tr><th scope="col">成员</th>' +
+    headings + '</tr></thead><tbody>' + rows + '</tbody></table></div><p class="legend">完成率按周报中的任务清单计算。</p></section>';
 }
 
 function scoreTag(entry) {
@@ -221,6 +225,23 @@ function clearMedia(container) {
   }
 }
 
+async function localMedia(id, file) {
+  localDatabase ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open('robot-notebook-local-media', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('files');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const database = await localDatabase;
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction('files', file ? 'readwrite' : 'readonly');
+    const files = transaction.objectStore('files');
+    const request = file ? files.put(file, id) : files.get(id);
+    transaction.oncomplete = () => resolve(request.result);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
 async function showMedia(node, pendingFiles, play) {
   if (loadingMedia.has(node)) return;
   const status = node.parentElement.querySelector('[data-media-status], [data-play-video]');
@@ -234,6 +255,7 @@ async function showMedia(node, pendingFiles, play) {
   }
   try {
     let file = pendingFiles?.get(id);
+    if (!file && localWorkspace) file = await localMedia(id);
     if (!file && workspaceKey) {
       const response = await fetch(apiOrigin + '/api/media/' + id, {
         headers: { 'X-Workspace-Key': workspaceKey }, credentials: 'omit'
@@ -354,9 +376,9 @@ function renderHelp() {
   clearMedia(main);
   main.innerHTML = '<article class="usage-guide">' +
     '<header class="page-heading"><h1>使用指南</h1></header>' +
-    '<section><h2>进入团队空间</h2><p>打开团队分享的填写链接，页面顶部显示「团队周报」，无需登录。普通网址显示矩阵入口和使用指南。</p></section>' +
+    '<section><h2>进入团队空间</h2><p>打开团队分享的填写链接，页面顶部显示「团队周报」，无需登录。普通链接直接打开矩阵，可在「管理」中添加成员和项目，填写内容保存在当前标签页。</p></section>' +
     '<section><h2>查看和填写周报</h2><ol>' +
-    '<li>先在右上角选择周次。矩阵里每行是一位成员，每列是一个项目，点已填写的格子可看正文。点「返回矩阵」可回到当前周的总览。</li>' +
+    '<li>先在右上角选择周次。矩阵里每行是一位成员，每列是一个项目，点已填写的格子可看正文。点「返回矩阵」可回到所选周的总览。</li>' +
     '<li>点「添加周报」，选择成员和项目，列出本周任务，勾选已完成的任务。</li>' +
     '<li>填写本周进展，按需补充问题与风险、下周计划，然后点「保存」。</li>' +
     '</ol><p>要修改自己的周报，到「成员周报」选择自己的名字，找到对应项目，点「编辑周报」。</p></section>' +
@@ -402,7 +424,7 @@ function render() {
   clearMedia(main);
   main.innerHTML = content;
   main.querySelectorAll('img[data-media-id]').forEach((image) => showMedia(image));
-  document.querySelector('#mode-label').textContent = '团队周报';
+  document.querySelector('#mode-label').textContent = localWorkspace ? '本地周报' : '团队周报';
   document.title = label + ' · manifold-sz';
   write.hidden = view === 'manage' || view === 'trash';
   personPicker.hidden = view !== 'mine';
@@ -574,7 +596,8 @@ function entryFields(memberId, projectId) {
     '<div class="task-list">' + tasks.map(taskRow).join('') + '</div><small id="live-score" aria-live="polite"></small></section>' +
     reportBody('progress', '本周进展', entry?.progress) +
     reportBody('blockers', '问题与风险（选填）', entry?.blockers) +
-    reportBody('nextSteps', '下周计划（选填）', entry?.next_steps);
+    reportBody('nextSteps', '下周计划（选填）', entry?.next_steps) +
+    (localWorkspace ? '<p class="local-hint">本地周报仅保存在当前标签页。</p>' : '');
   refreshTaskControls();
   hydrateEditorMedia(fields);
 }
@@ -604,7 +627,7 @@ async function importMarkdown(file) {
     const parsed = parseWeeklyMarkdown(await file.text());
     let result = state;
     if (parsed.week !== week) {
-      result = await api('/api/state?week=' + parsed.week);
+      result = localWorkspace ? { ...state, entries: localItems(parsed.week), deletedEntries: localItems('trash:' + parsed.week) } : await api('/api/state?week=' + parsed.week);
     }
     if (!editor.open || editing !== draft) return;
     const matches = (kind, name) => liveItems(result[kind]).filter((item) => item.name === name);
@@ -700,6 +723,10 @@ async function persistMedia(text) {
   const ids = new Set(Array.from(markdownLinks(text), ([, embedded, , value]) => embedded ? markdownMedia(value)?.id : null));
   const pending = [...editing.media].filter(([id]) => ids.has(id));
   for (const [index, [id, file]] of pending.entries()) {
+    if (localWorkspace) {
+      await localMedia(id, file);
+      continue;
+    }
     formMessage.textContent = '正在上传附件 ' + (index + 1) + ' / ' + pending.length + '…';
     const response = await fetch(apiOrigin + '/api/media/' + id, {
       method: 'POST', body: file, credentials: 'omit',
@@ -731,7 +758,16 @@ function openRosterEditor(kind, id) {
 async function updateRoster(kind, item, changes) {
   const { id = '', name, description = '', active = true, revision = 0 } = { ...item, ...changes };
   if (!name.trim()) throw new Error('请填写名称。');
-  await api('/api/roster', { kind, id, name, description, active, revision });
+  if (localWorkspace) {
+    const saved = { id: id || crypto.randomUUID(), name: name.trim(), description: description.trim(), active, revision: revision + 1 };
+    const items = [...state[kind]];
+    const index = items.findIndex((entry) => entry.id === id);
+    if (index < 0) items.push(saved);
+    else items[index] = saved;
+    sessionStorage.setItem(localStoragePrefix + kind, JSON.stringify(items));
+  } else {
+    await api('/api/roster', { kind, id, name, description, active, revision });
+  }
 }
 
 async function toggleRoster(button) {
@@ -752,6 +788,11 @@ async function toggleRoster(button) {
   }
 }
 
+function saveLocalTrash(reportWeek, entries, deleted) {
+  sessionStorage.setItem(localStoragePrefix + reportWeek, JSON.stringify(entries));
+  sessionStorage.setItem(localStoragePrefix + 'trash:' + reportWeek, JSON.stringify(deleted));
+}
+
 async function deleteReport(button) {
   if (!state) return;
   const { memberId, projectId } = button.dataset;
@@ -761,7 +802,12 @@ async function deleteReport(button) {
   const reportWeek = week;
   button.disabled = true;
   try {
-    await api('/api/trash', { action: 'delete', week: reportWeek, memberId, projectId, revision: entry.revision });
+    if (localWorkspace) {
+      const removed = { ...entry, id: crypto.randomUUID(), deletedAt: new Date().toISOString() };
+      saveLocalTrash(reportWeek, records().filter((item) => item !== entry), [removed, ...state.deletedEntries]);
+    } else {
+      await api('/api/trash', { action: 'delete', week: reportWeek, memberId, projectId, revision: entry.revision });
+    }
     if (week === reportWeek && getRoute().view === 'record') {
       history.replaceState(null, '', location.pathname + location.search + '#matrix');
     }
@@ -780,7 +826,17 @@ async function restoreReport(button) {
   const reportWeek = week;
   button.disabled = true;
   try {
-    await api('/api/trash', { action: 'restore', week: reportWeek, id });
+    if (localWorkspace) {
+      const removed = state.deletedEntries.find((item) => item.id === id);
+      if (!removed) return;
+      if (find(removed.member_id, removed.project_id)) {
+        throw new Error('同一成员和项目已有周报。先删除现有周报，再恢复这一条。');
+      }
+      const { id: removedId, deletedAt, ...entry } = removed;
+      saveLocalTrash(reportWeek, [...records(), entry], state.deletedEntries.filter((item) => item.id !== removedId));
+    } else {
+      await api('/api/trash', { action: 'restore', week: reportWeek, id });
+    }
     await load();
     notify('周报已恢复');
   } catch (error) {
@@ -926,15 +982,16 @@ weekPicker.addEventListener('change', () => {
 });
 window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);
-  load();
+  if (localWorkspace && state) render();
+  else load();
 });
 setInterval(async () => {
-  if (!state || document.hidden || editor.open || getRoute().view !== 'scores') return;
+  if (!state || localWorkspace || document.hidden || editor.open || getRoute().view !== 'scores') return;
   const selectedWeek = week;
   const currentRequest = requestNumber;
   try {
     const updated = await api('/api/state?week=' + selectedWeek);
-    if (state && currentRequest === requestNumber && !editor.open && getRoute().view === 'scores' &&
+    if (state && currentRequest === requestNumber && !localWorkspace && !editor.open && getRoute().view === 'scores' &&
         ['entries', 'members', 'projects'].some((key) => JSON.stringify(state[key]) !== JSON.stringify(updated[key]))) {
       state = { ...updated, memberId: selectMember(updated.members) };
       render();
@@ -1006,11 +1063,20 @@ form.addEventListener('submit', async (event) => {
   formMessage.textContent = '';
   try {
     await persistMedia([progress, blockers, nextSteps].join('\n'));
-    await api('/api/entry', { week: reportWeek, memberId, projectId, revision, tasks, progress, blockers, nextSteps });
+    if (localWorkspace) {
+      const saved = {
+        member_id: memberId, project_id: projectId, tasks, progress, blockers, next_steps: nextSteps,
+        done: tasks.filter((task) => task.done).length, total: tasks.length, revision: revision + 1
+      };
+      const others = records().filter((entry) => entry.member_id !== memberId || entry.project_id !== projectId);
+      sessionStorage.setItem(localStoragePrefix + reportWeek, JSON.stringify([...others, saved]));
+    } else {
+      await api('/api/entry', { week: reportWeek, memberId, projectId, revision, tasks, progress, blockers, nextSteps });
+    }
     sessionStorage.setItem(personStorage, memberId);
     editor.close();
     await load();
-    notify('周报已保存');
+    notify(localWorkspace ? '本地周报已保存' : '周报已保存');
   } catch (error) {
     formMessage.textContent = error.message;
   } finally {
