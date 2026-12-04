@@ -1,10 +1,15 @@
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import worker from './dist/server/index.js';
 
 const db = new DatabaseSync(':memory:');
-db.exec(readFileSync('drizzle/0000_weekly_progress.sql', 'utf8'));
+for (const name of readdirSync('drizzle').filter((file) => file.endsWith('.sql')).sort()) {
+  db.exec(readFileSync('drizzle/' + name, 'utf8'));
+}
+const staticFiles = {
+  '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css']
+};
 const DB = {
   prepare(sql) {
     const statement = db.prepare(sql);
@@ -26,6 +31,12 @@ const origin = 'http://127.0.0.1:' + port;
 const env = { DB, MATRIX_ACCESS_KEY: '1'.repeat(64), MATRIX_TEAM: JSON.stringify(team) };
 createServer(async (incoming, outgoing) => {
   try {
+    const path = new URL(incoming.url, origin).pathname;
+    if (incoming.method === 'GET' && Object.hasOwn(staticFiles, path)) {
+      const [file, type] = staticFiles[path];
+      outgoing.writeHead(200, { 'Content-Type': type + '; charset=utf-8' }).end(readFileSync('docs/' + file));
+      return;
+    }
     const chunks = [];
     for await (const chunk of incoming) chunks.push(chunk);
     const request = new Request(origin + incoming.url, {

@@ -15,8 +15,8 @@ if (linkKey) {
   history.replaceState(null, '', location.pathname + location.search + '#matrix');
 }
 let workspaceKey = sessionStorage.getItem(keyStorage);
-const localOrWorker = ['localhost', '127.0.0.1', 'robot-learning-notebook.speedyclover64.chatgpt.site'].includes(location.hostname);
-const apiOrigin = localOrWorker ? '' : 'https://robot-learning-notebook.speedyclover64.chatgpt.site';
+const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
+const apiOrigin = isLocal ? '' : 'https://robot-learning-notebook.speedyclover64.chatgpt.site';
 const urlParams = new URLSearchParams(location.search);
 const dateParts = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
 const format = new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', month: 'numeric', day: 'numeric' });
@@ -70,6 +70,15 @@ const example = [
 ].map(([member_id, project_id, progress, done, total]) => ({ member_id, project_id, progress, done, total, blockers: '', next_steps: '', revision: 0 }));
 function records() { return state.entries; }
 
+function demoEntries() {
+  const remembered = JSON.parse(sessionStorage.getItem('robot-notebook-demo:' + week) || '[]');
+  const defaults = week === currentWeek ? example : [];
+  return [...defaults, ...remembered].filter((record) => {
+    const edited = remembered.find((item) => item.member_id === record.member_id && item.project_id === record.project_id);
+    return !edited || edited === record;
+  });
+}
+
 function getRoute() {
   const [view, id] = location.hash.slice(1).split('/');
   return { view: view || 'matrix', id };
@@ -89,8 +98,8 @@ async function api(path, data) {
     credentials: 'omit',
     ...(data ? { method: 'POST', body: JSON.stringify(data) } : {})
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.message || '请求失败，请重试。');
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.message || '正式周报暂时无法连接，请稍后重试。');
   return result;
 }
 
@@ -108,7 +117,7 @@ async function load() {
   main.innerHTML = '<p class="message" role="status">正在加载团队周报…</p>';
   try {
     const result = demo
-      ? { projects: exampleProjects, members: exampleMembers, entries: example }
+      ? { projects: exampleProjects, members: exampleMembers, entries: demoEntries() }
       : await api('/api/state?week=' + week);
     if (serial !== requestNumber) return;
     state = { ...result, memberId: selectMember(result.members) ?? (demo ? exampleMembers[0].id : null) };
@@ -142,12 +151,11 @@ function matrix() {
       return '<td><button type="button" class="matrix-cell cell-button" ' + act + ' aria-label="' + h(member.name + ' · ' + project.name + (row ? ' · 查看进展' : ' · 填写进展')) + '">' +
         (row ? '<strong>' + h(row.progress.split('\n')[0]) + '</strong><em>' + (row.total ? row.done + '/' + row.total + ' · ' + percent(row.done, row.total) : '待评分') + '</em>' : '<em>＋ 填写进展</em>') + '</button></td>';
     }).join('') + '</tr>').join('');
-  return '<section class="hero"><div><h1>项目周报</h1><p>按项目和成员查看每周进展。</p></div>' +
-    '</section>' + projectStrip() +
+  return '<header class="report-heading"><h1>项目周报</h1><p>按项目和成员查看每周进展。</p></header>' + projectStrip() +
     '<section><div class="section-head"><h2>周进展矩阵</h2></div>' +
     '<div class="table-wrap" tabindex="0" aria-label="可横向滚动的周进展矩阵"><table class="matrix"><thead><tr><th scope="col">成员</th>' +
     state.projects.map((project) => '<th scope="col"><a href="#project/' + project.id + '">' + h(project.name) + '</a></th>').join('') + '</tr></thead><tbody>' +
-    rows + '</tbody></table></div><p class="legend">— 表示未填写。任务数与完成率来自成员提交的自评。</p></section>';
+    rows + '</tbody></table></div><p class="legend">— 表示未填写。完成率按周报中的任务清单计算。</p></section>';
 }
 
 function scoreTag(entry) {
@@ -155,15 +163,19 @@ function scoreTag(entry) {
 }
 
 function recordCard(entry, member, project, axis) {
-  const editable = !demo && member.id === state.memberId;
+  const editable = member.id === state.memberId;
   const title = axis === 'project' ? '<a class="card-person" href="#member/' + h(member.id) + '">' + '<h2>' + h(member.name) + '</h2></a>' :
     '<h2><a href="#project/' + project.id + '">' + h(project.name) + '</a></h2>';
-  return '<article class="card"><div class="card-top">' + title + scoreTag(entry) + '</div>' +
+  const tasks = entry?.tasks?.length
+    ? '<h3>本周任务</h3><ul class="checklist">' + entry.tasks.map((task) =>
+      '<li><span class="mark" role="img" aria-label="' + (task.done ? '已完成">✓' : '待完成">○') + '</span><span>' + h(task.text) + '</span></li>'
+    ).join('') + '</ul>' : '';
+  return '<article class="card"><div class="card-top">' + title + scoreTag(entry) + '</div>' + tasks +
     (entry ? '<h3>本周进展</h3><p class="body-text">' + h(entry.progress) + '</p>' +
       (entry.blockers ? '<h3>问题与风险</h3><p class="body-text">' + h(entry.blockers) + '</p>' : '') +
       (entry.next_steps ? '<h3>下周计划</h3><p class="body-text">' + h(entry.next_steps) + '</p>' : '') :
       '<p class="hint">这周还没有提交进展。</p>') +
-    (editable ? '<div class="card-actions"><button class="secondary" type="button" data-edit="' + project.id + '">' + (entry ? '编辑进展和评分' : '填写进展') + '</button></div>' : '') + '</article>';
+    (editable ? '<div class="card-actions"><button class="secondary" type="button" data-edit="' + project.id + '" data-member-id="' + h(member.id) + '">' + (entry ? '编辑周报' : '添加周报') + '</button></div>' : '') + '</article>';
 }
 
 function projectPage(project) {
@@ -223,61 +235,86 @@ function render() {
   main.innerHTML = content;
   document.querySelector('#mode-label').textContent = demo ? '示例数据' : '团队周报';
   document.title = label + ' · 机器人学习研究站';
-  write.hidden = demo;
-  personPicker.hidden = demo && view !== 'mine';
+  write.hidden = false;
+  personPicker.hidden = view !== 'mine';
   personPicker.innerHTML = '<option value="">选择成员</option>' + state.members.map((item) =>
     '<option value="' + h(item.id) + '"' + (state.memberId === item.id ? ' selected' : '') + '>' + h(item.name) + '</option>'
   ).join('');
   renderNav(view === 'member' ? 'mine' : view);
 }
 
-function input(name, label, value, extra = '') {
-  return '<label>' + label + '<input name="' + name + '" value="' + h(value ?? '') + '" ' + extra + '></label>';
-}
 function textarea(name, label, value, required = '') {
   return '<label>' + label + '<textarea name="' + name + '" rows="2" maxlength="5000" ' + required + '>' + h(value ?? '') + '</textarea></label>';
 }
-function entryFields(projectId) {
-  const entry = find(state.memberId, projectId);
-  const projectOptions = state.projects.map((project) => '<option value="' + project.id + '"' + (project.id === projectId ? ' selected' : '') + '>' + h(project.name) + '</option>').join('');
-  fields.innerHTML = '<label>项目<select name="projectId">' + projectOptions + '</select></label>' +
-    textarea('progress', '本周进展', entry?.progress, 'required') + textarea('blockers', '问题与风险', entry?.blockers) +
-    textarea('nextSteps', '下周计划', entry?.next_steps) + '<div class="field-row">' +
-    input('done', '已完成任务数', entry?.done, 'type="number" min="0" max="10000" step="1"') +
-    input('total', '计划任务数', entry?.total, 'type="number" min="1" max="10000" step="1"') +
-    '</div><small id="live-score">两项任务数均为空时，保存进展并标为待评分。</small>';
-  editing.revision = entry?.revision ?? 0;
-  updateLiveScore();
+
+function options(items, selected, label) {
+  return '<option value="">选择' + label + '</option>' + items.map((item) =>
+    '<option value="' + h(item.id) + '"' + (item.id === selected ? ' selected' : '') + '>' + h(item.name) + '</option>'
+  ).join('');
+}
+
+function taskRow({ text = '', done = false } = {}) {
+  return '<div class="task-edit"><input data-task-done type="checkbox"' + (done ? ' checked' : '') + '>' +
+    '<input data-task-text type="text" maxlength="200" required placeholder="例如：完成数据采集试跑" value="' + h(text) + '">' +
+    '<button class="icon-button" type="button" data-remove-task title="移除任务">×</button></div>';
+}
+
+function taskValues() {
+  return [...fields.querySelectorAll('.task-edit')].map((row) => ({
+    text: row.querySelector('[data-task-text]').value.trim(),
+    done: row.querySelector('[data-task-done]').checked
+  }));
 }
 
 function updateLiveScore() {
   const score = fields.querySelector('#live-score');
   if (!score) return;
-  const data = new FormData(form);
-  const done = data.get('done');
-  const total = data.get('total');
-  score.textContent = done !== '' && total !== '' && Number(total) > 0 && Number(done) <= Number(total)
-    ? '进展评分 ' + percent(Number(done), Number(total)) : '两项任务数均为空时，保存进展并标为待评分。';
+  const planned = taskValues().filter((task) => task.text);
+  const done = planned.filter((task) => task.done).length;
+  score.textContent = planned.length
+    ? '完成率 ' + done + ' / ' + planned.length + ' · ' + percent(done, planned.length)
+    : '写下本周任务，勾选已经完成的项。';
 }
 
-function showEditor(title, mode) {
-  editing = mode;
+function refreshTaskControls() {
+  const rows = [...fields.querySelectorAll('.task-edit')];
+  rows.forEach((row, index) => {
+    const item = '第 ' + (index + 1) + ' 项任务';
+    row.querySelector('[data-task-text]').setAttribute('aria-label', item);
+    row.querySelector('[data-task-done]').setAttribute('aria-label', '完成' + item);
+    const remove = row.querySelector('[data-remove-task]');
+    remove.setAttribute('aria-label', '移除' + item);
+    remove.disabled = rows.length === 1;
+  });
+  fields.querySelector('[data-add-task]').disabled = rows.length >= 30;
+  updateLiveScore();
+}
+
+function entryFields(memberId, projectId) {
+  const entry = find(memberId, projectId);
+  const tasks = entry?.tasks?.length ? entry.tasks : [{}];
+  Object.assign(editing, { memberId, projectId, revision: entry?.revision ?? 0, dirty: false });
+  document.querySelector('#dialog-title').textContent = entry ? '编辑周报' : '添加周报';
+  fields.innerHTML = '<p class="form-week">' + format.formatRange(dateAt(editing.week), offset(dateAt(editing.week), 6)) + '</p>' +
+    '<div class="field-row"><label>成员<select name="memberId" aria-label="成员" required>' + options(state.members, memberId, '成员') + '</select></label>' +
+    '<label>项目<select name="projectId" aria-label="项目" required>' + options(state.projects, projectId, '项目') + '</select></label></div>' +
+    '<section aria-labelledby="task-label"><div class="task-heading"><strong id="task-label">本周任务</strong>' +
+    '<button class="secondary" type="button" data-add-task>＋ 添加任务</button></div>' +
+    '<div class="task-list">' + tasks.map(taskRow).join('') + '</div><small id="live-score" aria-live="polite"></small></section>' +
+    textarea('progress', '本周进展', entry?.progress, 'required') + textarea('blockers', '问题与风险（选填）', entry?.blockers) +
+    textarea('nextSteps', '下周计划（选填）', entry?.next_steps) +
+    (demo ? '<p class="demo-hint">示例周报仅保存在当前标签页。</p>' : '');
+  refreshTaskControls();
+}
+
+function openEntry(projectId = '', memberId = state?.memberId ?? '') {
+  if (!state || editor.open) return;
+  editing = { week };
   formMessage.textContent = '';
-  document.querySelector('#dialog-title').textContent = title;
+  form.querySelector('[type="submit"]').disabled = false;
+  entryFields(memberId, projectId);
   editor.showModal();
-}
-
-function openEntry(projectId) {
-  if (!state || demo) return;
-  if (!state.memberId) {
-    personPicker.focus();
-    notify('先从上方选择成员。');
-    return;
-  }
-  const selected = projectId || state.projects[0].id;
-  showEditor('填写周进展', { week, memberId: state.memberId });
-  entryFields(selected);
-  fields.querySelector('textarea').focus();
+  (fields.querySelector('select:invalid') ?? fields.querySelector('[data-task-text]')).focus();
 }
 
 function onChangeWeek(next) {
@@ -302,18 +339,36 @@ document.addEventListener('click', (event) => {
     demo = true;
     load();
   }
-  if ('edit' in button.dataset) openEntry(button.dataset.edit);
-  if ('close' in button.dataset) editor.close();
+  if ('edit' in button.dataset) openEntry(button.dataset.edit, button.dataset.memberId);
+  if ('addTask' in button.dataset) {
+    const list = fields.querySelector('.task-list');
+    list.insertAdjacentHTML('beforeend', taskRow());
+    editing.dirty = true;
+    refreshTaskControls();
+    list.lastElementChild.querySelector('[data-task-text]').focus();
+  }
+  if ('removeTask' in button.dataset) {
+    const row = button.closest('.task-edit');
+    const adjacent = row.nextElementSibling ?? row.previousElementSibling;
+    row.remove();
+    editing.dirty = true;
+    refreshTaskControls();
+    adjacent?.querySelector('[data-task-text]').focus();
+  }
+  if ('close' in button.dataset && !form.querySelector('[type="submit"]').disabled) editor.close();
   if ('retry' in button.dataset) load();
   if (button.dataset.go) location.hash = button.dataset.go;
 });
 personPicker.addEventListener('change', () => {
   if (!state) return;
   state.memberId = personPicker.value || null;
-  if (!demo) sessionStorage.setItem(personStorage, personPicker.value);
+  sessionStorage.setItem(personStorage, personPicker.value);
   render();
 });
-write.addEventListener('click', () => openEntry(getRoute().view === 'project' ? getRoute().id : undefined));
+write.addEventListener('click', () => {
+  const route = getRoute();
+  openEntry(route.view === 'project' ? route.id : undefined, route.view === 'member' ? route.id : undefined);
+});
 weekPicker.addEventListener('change', () => {
   if (weekPicker.value) onChangeWeek(iso(monday(dateAt(weekPicker.value))));
 });
@@ -338,35 +393,54 @@ setInterval(async () => {
   }
 }, 15000);
 fields.addEventListener('change', (event) => {
-  if (event.target.name === 'projectId') {
-    if (fields.querySelector('[data-dirty]')) {
-      const currentProject = fields.querySelector('select').dataset.selected;
-      if (!window.confirm('切换项目会放弃当前未保存的修改。继续切换吗？')) { event.target.value = currentProject; return; }
-    }
-    entryFields(event.target.value);
+  const { name, value } = event.target;
+  if (!['memberId', 'projectId'].includes(name)) return;
+  if (editing.dirty && !window.confirm('切换成员或项目会放弃当前未保存的修改。继续吗？')) {
+    event.target.value = editing[name];
+    return;
   }
+  entryFields(name === 'memberId' ? value : editing.memberId, name === 'projectId' ? value : editing.projectId);
+  fields.querySelector('select[name="' + name + '"]').focus();
 });
 fields.addEventListener('input', (event) => {
-  if (event.target.name !== 'projectId') {
-    event.target.dataset.dirty = '';
-    const projectSelect = fields.querySelector('select');
-    if (projectSelect) projectSelect.dataset.selected = projectSelect.value;
+  if (event.target.tagName !== 'SELECT') {
+    editing.dirty = true;
     updateLiveScore();
   }
+});
+editor.addEventListener('cancel', (event) => {
+  if (form.querySelector('[type="submit"]').disabled) event.preventDefault();
 });
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = form.querySelector('[type="submit"]');
-  const data = Object.fromEntries(new FormData(form));
+  const data = new FormData(form);
+  const { memberId, projectId, revision, week: reportWeek } = editing;
+  const tasks = taskValues();
+  const progress = data.get('progress').trim();
+  const blockers = data.get('blockers').trim();
+  const nextSteps = data.get('nextSteps').trim();
+  if (!progress || tasks.some((task) => !task.text)) {
+    formMessage.textContent = '请填写每项任务及本周进展。';
+    return;
+  }
   button.disabled = true;
   formMessage.textContent = '';
   try {
-    const { done, total } = data;
-    await api('/api/entry', { ...data, week: editing.week, memberId: editing.memberId, revision: editing.revision,
-      done: done === '' ? null : Number(done), total: total === '' ? null : Number(total) });
+    if (demo) {
+      const saved = {
+        member_id: memberId, project_id: projectId, tasks, progress, blockers, next_steps: nextSteps,
+        done: tasks.filter((task) => task.done).length, total: tasks.length, revision: revision + 1
+      };
+      const others = records().filter((entry) => entry.member_id !== memberId || entry.project_id !== projectId);
+      sessionStorage.setItem('robot-notebook-demo:' + reportWeek, JSON.stringify([...others, saved]));
+    } else {
+      await api('/api/entry', { week: reportWeek, memberId, projectId, revision, tasks, progress, blockers, nextSteps });
+    }
+    sessionStorage.setItem(personStorage, memberId);
     editor.close();
     await load();
-    notify('已保存');
+    notify(demo ? '示例周报已保存' : '周报已保存');
   } catch (error) {
     formMessage.textContent = error.message;
   } finally {
