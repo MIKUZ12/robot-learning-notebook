@@ -8,7 +8,8 @@ for (const name of readdirSync('drizzle').filter((file) => file.endsWith('.sql')
   db.exec(readFileSync('drizzle/' + name, 'utf8'));
 }
 const staticFiles = {
-  '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css']
+  '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/weekly-format.js': ['weekly-format.js', 'text/javascript'],
+  '/weekly-guideline.md': ['weekly-guideline.md', 'text/plain'], '/style.css': ['style.css', 'text/css']
 };
 const DB = {
   prepare(sql) {
@@ -28,7 +29,13 @@ const team = {
 };
 const port = Number(process.env.PREVIEW_PORT || 4173);
 const origin = 'http://127.0.0.1:' + port;
-const env = { DB, MATRIX_ACCESS_KEY: '1'.repeat(64), MATRIX_TEAM: JSON.stringify(team) };
+const images = new Map();
+const BUCKET = {
+  put(key, body, { httpMetadata }) { images.set(key, { body, httpMetadata }); },
+  get(key) { return images.get(key) ?? null; },
+  head(key) { return images.get(key) ?? null; }
+};
+const env = { DB, BUCKET, MATRIX_ACCESS_KEY: '1'.repeat(64), MATRIX_TEAM: JSON.stringify(team) };
 createServer(async (incoming, outgoing) => {
   try {
     const path = new URL(incoming.url, origin).pathname;

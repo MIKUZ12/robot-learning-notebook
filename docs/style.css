@@ -137,3 +137,16 @@ dialog::backdrop { background: #1e1b167a; }
 .checklist li { display: grid; grid-template-columns: 18px 1fr; gap: 6px; align-items: baseline; overflow-wrap: anywhere; }
 .checklist .mark { color: var(--accent); }
 .form-week, .demo-hint { color: var(--muted); font-size: .84rem; }
+
+.roster-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 18px; }
+.roster-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); background: var(--white); }
+.roster-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.roster-row:last-child { border-bottom: 0; }
+.roster-actions { display: flex; flex: none; gap: 5px; }
+.inactive-marker { margin-left: 8px; color: var(--muted); font-size: .82rem; white-space: nowrap; }
+
+.form-tools { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+.form-tools .text-link { font-size: .86rem; margin-right: 5px; }
+.report-image { margin: 9px 0; white-space: normal; }
+.report-image img { display: block; max-width: 100%; max-height: 480px; object-fit: contain; }
+.report-image figcaption { margin-top: 3px; font-size: .87rem; color: var(--muted); }

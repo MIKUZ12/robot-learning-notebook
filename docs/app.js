@@ -1,3 +1,5 @@
+import { attachmentId, httpsUrl, markdownLinks, parseWeeklyMarkdown } from './weekly-format.js';
+
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
 const editor = document.querySelector('#editor');
@@ -6,6 +8,10 @@ const fields = document.querySelector('#form-fields');
 const formMessage = document.querySelector('#form-message');
 const weekPicker = document.querySelector('#week-picker');
 const write = document.querySelector('#write');
+const markdownFile = document.querySelector('#markdown-file');
+const imageFiles = document.querySelector('#image-files');
+const renderedImages = new Set();
+const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const personPicker = document.querySelector('#person-picker');
 const keyStorage = 'robot-notebook-team-key';
 const personStorage = 'robot-notebook-team-member';
@@ -41,7 +47,7 @@ const icons = {
   research: '<path d="M9 3h6m-5 0v7l-5 8a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-8V3M8 15h8"/>',
   infrastructure: '<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>'
 };
-const icon = (key) => '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icons[key] + '</svg>';
+const icon = (key) => '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (Object.hasOwn(icons, key) ? icons[key] : '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16"/>') + '</svg>';
 const h = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const current = (active) => active ? ' aria-current="page"' : '';
 const percent = (done, total) => total ? (Math.round(1000 * done / total) / 10) + '%' : '—';
@@ -69,10 +75,22 @@ const example = [
   ['sample-e','research','完成两组对比实验，待补充跨场景结果。',2,3]
 ].map(([member_id, project_id, progress, done, total]) => ({ member_id, project_id, progress, done, total, blockers: '', next_steps: '', revision: 0 }));
 function records() { return state.entries; }
+const rosterLabels = { members: '成员', projects: '项目' };
 
-function demoEntries() {
-  const remembered = JSON.parse(sessionStorage.getItem('robot-notebook-demo:' + week) || '[]');
-  const defaults = week === currentWeek ? example : [];
+function liveItems(items) { return items.filter((item) => item.active !== false); }
+
+function visibleItems(kind) {
+  const id = kind === 'members' ? 'member_id' : 'project_id';
+  return state[kind].filter((item) => item.active !== false || records().some((entry) => entry[id] === item.id));
+}
+
+function demoRoster(kind, defaults) {
+  return JSON.parse(sessionStorage.getItem('robot-notebook-demo:' + kind) || 'null') ?? defaults;
+}
+
+function demoEntries(selectedWeek = week) {
+  const remembered = JSON.parse(sessionStorage.getItem('robot-notebook-demo:' + selectedWeek) || '[]');
+  const defaults = selectedWeek === currentWeek ? example : [];
   return [...defaults, ...remembered].filter((record) => {
     const edited = remembered.find((item) => item.member_id === record.member_id && item.project_id === record.project_id);
     return !edited || edited === record;
@@ -108,16 +126,20 @@ function selectMember(members) {
   return members.find((member) => member.id === selected)?.id ?? null;
 }
 
+function renderWeek() {
+  weekPicker.value = week;
+  document.querySelector('#week-label').textContent = format.formatRange(dateAt(week), offset(dateAt(week), 6));
+}
+
 async function load() {
   const serial = ++requestNumber;
   state = undefined;
-  weekPicker.value = week;
-  document.querySelector('#week-label').textContent = format.formatRange(dateAt(week), offset(dateAt(week), 6));
+  renderWeek();
   write.hidden = true;
   main.innerHTML = '<p class="message" role="status">正在加载团队周报…</p>';
   try {
     const result = demo
-      ? { projects: exampleProjects, members: exampleMembers, entries: demoEntries() }
+      ? { projects: demoRoster('projects', exampleProjects), members: demoRoster('members', exampleMembers), entries: demoEntries() }
       : await api('/api/state?week=' + week);
     if (serial !== requestNumber) return;
     state = { ...result, memberId: selectMember(result.members) ?? (demo ? exampleMembers[0].id : null) };
@@ -132,21 +154,22 @@ async function load() {
 
 function renderNav(view) {
   const link = (key, label) => '<a class="nav-link" href="#' + key + '"' + current(view === key) + '>' + label + '</a>';
-  nav.innerHTML = link('matrix', '项目进展') + link('mine', '成员周报') + link('scores', '评分汇总');
+  nav.innerHTML = link('matrix', '项目进展') + link('mine', '成员周报') + link('scores', '评分汇总') + link('manage', '管理');
 }
 
 function projectStrip(id) {
-  return '<nav class="project-strip" aria-label="项目导航">' + state.projects.map((project) =>
+  return '<nav class="project-strip" aria-label="项目导航">' + visibleItems('projects').map((project) =>
     '<a class="project-link" href="#project/' + h(project.id) + '"' + current(id === project.id) + '>' +
     icon(project.id) + h(project.name) + '</a>'
   ).join('') + '</nav>';
 }
 
 function matrix() {
-  const rows = state.members.map((member) => '<tr><th scope="row"><a class="row-person" href="#member/' + h(member.id) + '">' + h(member.name) + '</a></th>' +
-    state.projects.map((project) => {
+  const projects = visibleItems('projects');
+  const rows = visibleItems('members').map((member) => '<tr><th scope="row"><a class="row-person" href="#member/' + h(member.id) + '">' + h(member.name) + '</a></th>' +
+    projects.map((project) => {
       const row = find(member.id, project.id);
-      if (!row && (member.id !== state.memberId || demo)) return '<td><span class="empty-cell" aria-label="未填写">—</span></td>';
+      if (!row && (member.id !== state.memberId || member.active === false || project.active === false || demo)) return '<td><span class="empty-cell" aria-label="未填写">—</span></td>';
       const act = !row ? 'data-edit="' + project.id + '"' : 'data-go="#record/' + member.id + '/' + project.id + '"';
       return '<td><button type="button" class="matrix-cell cell-button" ' + act + ' aria-label="' + h(member.name + ' · ' + project.name + (row ? ' · 查看进展' : ' · 填写进展')) + '">' +
         (row ? '<strong>' + h(row.progress.split('\n')[0]) + '</strong><em>' + (row.total ? row.done + '/' + row.total + ' · ' + percent(row.done, row.total) : '待评分') + '</em>' : '<em>＋ 填写进展</em>') + '</button></td>';
@@ -154,7 +177,7 @@ function matrix() {
   return '<header class="report-heading"><h1>项目周报</h1><p>按项目和成员查看每周进展。</p></header>' + projectStrip() +
     '<section><div class="section-head"><h2>周进展矩阵</h2></div>' +
     '<div class="table-wrap" tabindex="0" aria-label="可横向滚动的周进展矩阵"><table class="matrix"><thead><tr><th scope="col">成员</th>' +
-    state.projects.map((project) => '<th scope="col"><a href="#project/' + project.id + '">' + h(project.name) + '</a></th>').join('') + '</tr></thead><tbody>' +
+    projects.map((project) => '<th scope="col"><a href="#project/' + project.id + '">' + h(project.name) + '</a></th>').join('') + '</tr></thead><tbody>' +
     rows + '</tbody></table></div><p class="legend">— 表示未填写。完成率按周报中的任务清单计算。</p></section>';
 }
 
@@ -162,8 +185,50 @@ function scoreTag(entry) {
   return '<span class="pill">' + (entry?.total ? entry.done + '/' + entry.total + ' · ' + percent(entry.done, entry.total) : entry ? '待评分' : '未填写') + '</span>';
 }
 
+function renderMarkdown(text) {
+  let output = '';
+  let cursor = 0;
+  for (const match of markdownLinks(text)) {
+    const [whole, image, label, value] = match;
+    const url = httpsUrl(value);
+    const id = image ? attachmentId(value) : null;
+    output += h(text.slice(cursor, match.index));
+    if (image && (url || id)) {
+      output += '<figure class="report-image"><img loading="lazy" referrerpolicy="no-referrer" alt="' + h(label) + '"' +
+        (id ? ' data-image-id="' + id + '" hidden' : ' src="' + h(url) + '"') + '>' +
+        (id ? '<span class="hint" data-image-status>加载图片中…</span>' : '') +
+        (label ? '<figcaption>' + h(label) + '</figcaption>' : '') + '</figure>';
+    } else if (!image && url) {
+      output += '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + h(url) + '">' + h(label) + '</a>';
+    } else {
+      output += h(whole);
+    }
+    cursor = match.index + whole.length;
+  }
+  return output + h(text.slice(cursor));
+}
+
+async function showImage(image) {
+  const status = image.parentElement.querySelector('[data-image-status]');
+  try {
+    if (!workspaceKey) throw new Error('没有团队链接');
+    const response = await fetch(apiOrigin + '/api/image/' + image.dataset.imageId, {
+      headers: { 'X-Workspace-Key': workspaceKey }, credentials: 'omit'
+    });
+    if (!response.ok) throw new Error('图片不可用');
+    const blob = await response.blob();
+    if (!image.isConnected || !imageTypes.has(blob.type)) return;
+    image.src = URL.createObjectURL(blob);
+    renderedImages.add(image.src);
+    image.hidden = false;
+    status.remove();
+  } catch {
+    status.textContent = '图片暂时无法加载。';
+  }
+}
+
 function recordCard(entry, member, project, axis) {
-  const editable = member.id === state.memberId;
+  const editable = member.id === state.memberId && member.active !== false && project.active !== false;
   const title = axis === 'project' ? '<a class="card-person" href="#member/' + h(member.id) + '">' + '<h2>' + h(member.name) + '</h2></a>' :
     '<h2><a href="#project/' + project.id + '">' + h(project.name) + '</a></h2>';
   const tasks = entry?.tasks?.length
@@ -171,9 +236,9 @@ function recordCard(entry, member, project, axis) {
       '<li><span class="mark" role="img" aria-label="' + (task.done ? '已完成">✓' : '待完成">○') + '</span><span>' + h(task.text) + '</span></li>'
     ).join('') + '</ul>' : '';
   return '<article class="card"><div class="card-top">' + title + scoreTag(entry) + '</div>' + tasks +
-    (entry ? '<h3>本周进展</h3><p class="body-text">' + h(entry.progress) + '</p>' +
-      (entry.blockers ? '<h3>问题与风险</h3><p class="body-text">' + h(entry.blockers) + '</p>' : '') +
-      (entry.next_steps ? '<h3>下周计划</h3><p class="body-text">' + h(entry.next_steps) + '</p>' : '') :
+    (entry ? '<h3>本周进展</h3><div class="body-text">' + renderMarkdown(entry.progress) + '</div>' +
+      (entry.blockers ? '<h3>问题与风险</h3><div class="body-text">' + renderMarkdown(entry.blockers) + '</div>' : '') +
+      (entry.next_steps ? '<h3>下周计划</h3><div class="body-text">' + renderMarkdown(entry.next_steps) + '</div>' : '') :
       '<p class="hint">这周还没有提交进展。</p>') +
     (editable ? '<div class="card-actions"><button class="secondary" type="button" data-edit="' + project.id + '" data-member-id="' + h(member.id) + '">' + (entry ? '编辑周报' : '添加周报') + '</button></div>' : '') + '</article>';
 }
@@ -183,14 +248,14 @@ function projectPage(project) {
   const total = tally(entries);
   return projectStrip(project.id) + '<header class="page-heading"><div><h1>' + h(project.name) + '</h1><p>' + h(project.description) + '</p></div>' +
     '<span class="pill">' + (total.total ? total.done + '/' + total.total + ' · ' + percent(total.done, total.total) : '暂无评分') + '</span></header>' +
-    '<div class="cards">' + state.members.map((member) => recordCard(find(member.id, project.id), member, project, 'project')).join('') + '</div>';
+    '<div class="cards">' + state.members.filter((member) => member.active !== false || find(member.id, project.id)).map((member) => recordCard(find(member.id, project.id), member, project, 'project')).join('') + '</div>';
 }
 
 function memberPage(member, own) {
   if (!member) return '<header class="page-heading"><div><h1>成员周报</h1><p>从上方选择你的名字，再按项目填写。</p></div></header>';
   return '<header class="page-heading"><div><h1>' + h(member.name) + ' · 周报</h1><p>' +
     (own && !demo ? '填写本周进展和任务评分。' : '这名成员在各项目的本周进展。') + '</p></div></header><div class="cards">' +
-    state.projects.map((project) => recordCard(find(member.id, project.id), member, project, 'member')).join('') + '</div>';
+    state.projects.filter((project) => project.active !== false || find(member.id, project.id)).map((project) => recordCard(find(member.id, project.id), member, project, 'member')).join('') + '</div>';
 }
 
 function summaryTable(groups, type) {
@@ -210,8 +275,29 @@ function scores() {
   return '<header class="page-heading"><div><h1>评分汇总</h1><p>汇总完成率 = 全部已完成任务数 ÷ 全部计划任务数。未评分的记录不计入。</p></div></header>' +
     '<div class="card summary-total"><p class="hint">团队完成率</p><p class="big">' + percent(total.done, total.total) + '</p><p>' +
     (total.total ? total.done + ' / ' + total.total + ' 项任务 · ' + total.rated + ' 条已评分记录' : '本周暂无评分') +
-    '</p></div><div class="section-head"><h2>按项目汇总</h2></div>' + summaryTable(state.projects, 'project') +
-    '<div class="section-head"><h2>按成员汇总</h2></div>' + summaryTable(state.members, 'member');
+    '</p></div><div class="section-head"><h2>按项目汇总</h2></div>' + summaryTable(visibleItems('projects'), 'project') +
+    '<div class="section-head"><h2>按成员汇总</h2></div>' + summaryTable(visibleItems('members'), 'member');
+}
+
+function rosterSection(kind) {
+  const label = rosterLabels[kind];
+  const rows = state[kind].map((item) => {
+    const attrs = ' data-kind="' + kind + '" data-id="' + h(item.id) + '"';
+    return '<li class="roster-row"><div><strong>' + h(item.name) + '</strong>' +
+      (item.active === false ? '<span class="inactive-marker">已移除</span>' : '') +
+      (item.description ? '<p class="hint">' + h(item.description) + '</p>' : '') + '</div><div class="roster-actions">' +
+      '<button type="button" class="secondary" data-edit-roster' + attrs + '>修改</button>' +
+      '<button type="button" class="secondary" data-toggle-roster' + attrs + '>' +
+      (item.active === false ? '恢复' : '移除') + '</button></div></li>';
+  }).join('');
+  return '<section class="roster-section"><div class="section-head"><h2>' + label +
+    '</h2><button type="button" class="primary" data-edit-roster data-kind="' + kind +
+    '">＋ 新增' + label + '</button></div>' + (rows ? '<ul class="roster-list">' + rows + '</ul>' : '<p class="message">暂无' + label + '。</p>') + '</section>';
+}
+
+function manage() {
+  return '<header class="page-heading"><div><h1>成员与项目</h1><p>改名会同步到已有周报。移除后可以恢复，历史周报继续保留。</p></div></header>' +
+    '<div class="roster-grid">' + rosterSection('members') + rosterSection('projects') + '</div>';
 }
 
 function render() {
@@ -231,13 +317,17 @@ function render() {
     label = '进展详情';
   } else if (view === 'mine' || (view === 'member' && member)) { content = memberPage(member, view === 'mine'); label = view === 'mine' ? '成员周报' : member.name; }
   else if (view === 'scores') { content = scores(); label = '评分汇总'; }
+  else if (view === 'manage') { content = manage(); label = '管理'; }
   else { view = 'matrix'; content = matrix(); label = '项目进展'; }
+  for (const url of renderedImages) URL.revokeObjectURL(url);
+  renderedImages.clear();
   main.innerHTML = content;
+  main.querySelectorAll('[data-image-id]').forEach(showImage);
   document.querySelector('#mode-label').textContent = demo ? '示例数据' : '团队周报';
   document.title = label + ' · 机器人学习研究站';
-  write.hidden = false;
+  write.hidden = view === 'manage';
   personPicker.hidden = view !== 'mine';
-  personPicker.innerHTML = '<option value="">选择成员</option>' + state.members.map((item) =>
+  personPicker.innerHTML = '<option value="">选择成员</option>' + visibleItems('members').map((item) =>
     '<option value="' + h(item.id) + '"' + (state.memberId === item.id ? ' selected' : '') + '>' + h(item.name) + '</option>'
   ).join('');
   renderNav(view === 'member' ? 'mine' : view);
@@ -295,13 +385,16 @@ function entryFields(memberId, projectId) {
   const tasks = entry?.tasks?.length ? entry.tasks : [{}];
   Object.assign(editing, { memberId, projectId, revision: entry?.revision ?? 0, dirty: false });
   document.querySelector('#dialog-title').textContent = entry ? '编辑周报' : '添加周报';
-  fields.innerHTML = '<p class="form-week">' + format.formatRange(dateAt(editing.week), offset(dateAt(editing.week), 6)) + '</p>' +
-    '<div class="field-row"><label>成员<select name="memberId" aria-label="成员" required>' + options(state.members, memberId, '成员') + '</select></label>' +
-    '<label>项目<select name="projectId" aria-label="项目" required>' + options(state.projects, projectId, '项目') + '</select></label></div>' +
+  fields.innerHTML = '<div class="form-tools"><p class="form-week">' + format.formatRange(dateAt(editing.week), offset(dateAt(editing.week), 6)) + '</p>' +
+    '<div><a class="text-link" href="./weekly-guideline.md" download>格式指南</a> ' +
+    '<button type="button" class="secondary" data-import-markdown>导入 Markdown</button></div></div>' +
+    '<div class="field-row"><label>成员<select name="memberId" aria-label="成员" required>' + options(liveItems(state.members), memberId, '成员') + '</select></label>' +
+    '<label>项目<select name="projectId" aria-label="项目" required>' + options(liveItems(state.projects), projectId, '项目') + '</select></label></div>' +
     '<section aria-labelledby="task-label"><div class="task-heading"><strong id="task-label">本周任务</strong>' +
     '<button class="secondary" type="button" data-add-task>＋ 添加任务</button></div>' +
     '<div class="task-list">' + tasks.map(taskRow).join('') + '</div><small id="live-score" aria-live="polite"></small></section>' +
-    textarea('progress', '本周进展', entry?.progress, 'required') + textarea('blockers', '问题与风险（选填）', entry?.blockers) +
+    textarea('progress', '本周进展', entry?.progress, 'required') +
+    (demo ? '' : '<div><button class="secondary" type="button" data-add-image>＋ 添加图片</button></div>') + textarea('blockers', '问题与风险（选填）', entry?.blockers) +
     textarea('nextSteps', '下周计划（选填）', entry?.next_steps) +
     (demo ? '<p class="demo-hint">示例周报仅保存在当前标签页。</p>' : '');
   refreshTaskControls();
@@ -309,12 +402,152 @@ function entryFields(memberId, projectId) {
 
 function openEntry(projectId = '', memberId = state?.memberId ?? '') {
   if (!state || editor.open) return;
-  editing = { week };
+  const members = liveItems(state.members);
+  const projects = liveItems(state.projects);
+  if (!members.length || !projects.length) {
+    notify('请先在「管理」中添加或恢复成员与项目。');
+    location.hash = 'manage';
+    return;
+  }
+  editing = { week, type: 'entry', images: new Map() };
   formMessage.textContent = '';
   form.querySelector('[type="submit"]').disabled = false;
-  entryFields(memberId, projectId);
+  entryFields(members.some((item) => item.id === memberId) ? memberId : '',
+    projects.some((item) => item.id === projectId) ? projectId : '');
   editor.showModal();
   (fields.querySelector('select:invalid') ?? fields.querySelector('[data-task-text]')).focus();
+}
+
+async function importMarkdown(file) {
+  const draft = editing;
+  try {
+    if (file.size > 75000 || !/\.(md|markdown)$/i.test(file.name)) throw new Error('请选择指南格式的 .md 或 .markdown 文件。');
+    const parsed = parseWeeklyMarkdown(await file.text());
+    let result = state;
+    if (parsed.week !== week) {
+      result = demo ? { ...state, entries: demoEntries(parsed.week) } : await api('/api/state?week=' + parsed.week);
+    }
+    if (!editor.open || editing !== draft) return;
+    const matches = (kind, name) => liveItems(result[kind]).filter((item) => item.name === name);
+    const members = matches('members', parsed.member);
+    const projects = matches('projects', parsed.project);
+    if (members.length !== 1 || projects.length !== 1) {
+      throw new Error('无法匹配唯一的成员或项目，请核对管理页中的名称。');
+    }
+    week = parsed.week;
+    state = { ...result, memberId: selectMember(result.members) };
+    renderWeek();
+    syncUrl();
+    render();
+    editing.week = week;
+    editing.images.clear();
+    entryFields(members[0].id, projects[0].id);
+    for (const name of ['progress', 'blockers', 'nextSteps']) form.elements[name].value = parsed[name];
+    fields.querySelector('.task-list').innerHTML = parsed.tasks.map(taskRow).join('');
+    refreshTaskControls();
+    editing.dirty = true;
+    formMessage.textContent = '已导入，请核对后保存。';
+  } catch (error) {
+    if (editor.open && editing === draft) formMessage.textContent = error.message;
+  }
+}
+
+function imageReferences(text) {
+  return [...new Set(Array.from(markdownLinks(text), ([, image, , url]) => image ? attachmentId(url) : null).filter(Boolean))];
+}
+
+async function addImages(files) {
+  const draft = editing;
+  try {
+    const input = form.elements.progress;
+    const refs = imageReferences(input.value + '\n' + form.elements.blockers.value + '\n' + form.elements.nextSteps.value);
+    if (refs.length + files.length > 6) throw new Error('每篇周报最多上传 6 张图片。');
+    const additions = [];
+    for (const file of files) {
+      if (!imageTypes.has(file.type) || !file.size || file.size > 3 * 1024 * 1024) {
+        throw new Error('请选择不超过 3 MB 的 PNG、JPEG 或 WebP 图片。');
+      }
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+      const id = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const caption = file.name.replace(/\.[^.]+$/, '').replace(/[\[\]\r\n]/g, '').slice(0, 160);
+      additions.push({ id, file, markdown: '![' + caption + '](attachment:' + id + ')' });
+    }
+    if (!editor.open || editing !== draft || !input.isConnected) return;
+    const value = [input.value.trimEnd(), ...additions.map((item) => item.markdown)].filter(Boolean).join('\n\n');
+    if (value.length > 5000) throw new Error('本周进展与图片引用合计最多 5000 字。');
+    for (const item of additions) editing.images.set(item.id, item.file);
+    input.value = value;
+    editing.dirty = true;
+    formMessage.textContent = '已添加图片，保存后会显示在周报中。';
+    input.focus();
+  } catch (error) {
+    if (editor.open && editing === draft) formMessage.textContent = error.message;
+  }
+}
+
+async function uploadPendingImages(text) {
+  const ids = imageReferences(text);
+  for (const id of ids) {
+    const file = editing.images.get(id);
+    if (!file) continue;
+    const response = await fetch(apiOrigin + '/api/image/' + id, {
+      method: 'POST', body: file, credentials: 'omit',
+      headers: { 'X-Workspace-Key': workspaceKey, 'Content-Type': file.type }
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.message || '图片上传失败，请重试。');
+    }
+  }
+}
+
+function openRosterEditor(kind, id) {
+  if (!state || editor.open) return;
+  const item = state[kind].find((entry) => entry.id === id);
+  const label = rosterLabels[kind];
+  editing = { type: 'roster', kind, item };
+  formMessage.textContent = '';
+  form.querySelector('[type="submit"]').disabled = false;
+  document.querySelector('#dialog-title').textContent = (item ? '修改' : '新增') + label;
+  fields.innerHTML = '<label>' + label + '名称<input name="name" aria-label="' + label +
+    '名称" maxlength="64" required value="' + h(item?.name) + '"></label>' +
+    (kind === 'projects' ? '<label>项目说明（选填）<input name="description" maxlength="180" value="' +
+      h(item?.description) + '"></label>' : '');
+  editor.showModal();
+  fields.querySelector('input').focus();
+}
+
+async function updateRoster(kind, item, changes) {
+  const { id = '', name, description = '', active = true, revision = 0 } = { ...item, ...changes };
+  if (!name.trim()) throw new Error('请填写名称。');
+  if (demo) {
+    const saved = { id: id || crypto.randomUUID(), name: name.trim(), description: description.trim(), active, revision: revision + 1 };
+    const items = [...state[kind]];
+    const index = items.findIndex((entry) => entry.id === id);
+    if (index < 0) items.push(saved);
+    else items[index] = saved;
+    sessionStorage.setItem('robot-notebook-demo:' + kind, JSON.stringify(items));
+  } else {
+    await api('/api/roster', { kind, id, name, description, active, revision });
+  }
+}
+
+async function toggleRoster(button) {
+  const { kind, id } = button.dataset;
+  const item = state?.[kind].find((entry) => entry.id === id);
+  if (!item) return;
+  const active = item.active === false;
+  if (!active && !window.confirm('移除「' + item.name + '」？历史周报和评分会保留。')) return;
+  button.disabled = true;
+  try {
+    await updateRoster(kind, item, { active });
+    await load();
+    notify(active ? '已恢复' : '已移除');
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function onChangeWeek(next) {
@@ -340,6 +573,11 @@ document.addEventListener('click', (event) => {
     load();
   }
   if ('edit' in button.dataset) openEntry(button.dataset.edit, button.dataset.memberId);
+  if ('importMarkdown' in button.dataset &&
+      (!editing.dirty || window.confirm('导入会替换表单里未保存的内容。继续导入吗？'))) markdownFile.click();
+  if ('addImage' in button.dataset) imageFiles.click();
+  if ('editRoster' in button.dataset) openRosterEditor(button.dataset.kind, button.dataset.id);
+  if ('toggleRoster' in button.dataset) toggleRoster(button);
   if ('addTask' in button.dataset) {
     const list = fields.querySelector('.task-list');
     list.insertAdjacentHTML('beforeend', taskRow());
@@ -358,6 +596,16 @@ document.addEventListener('click', (event) => {
   if ('close' in button.dataset && !form.querySelector('[type="submit"]').disabled) editor.close();
   if ('retry' in button.dataset) load();
   if (button.dataset.go) location.hash = button.dataset.go;
+});
+markdownFile.addEventListener('change', () => {
+  const file = markdownFile.files[0];
+  markdownFile.value = '';
+  if (file && editor.open) importMarkdown(file);
+});
+imageFiles.addEventListener('change', () => {
+  const files = [...imageFiles.files];
+  imageFiles.value = '';
+  if (files.length && editor.open) addImages(files);
 });
 personPicker.addEventListener('change', () => {
   if (!state) return;
@@ -384,7 +632,7 @@ setInterval(async () => {
   try {
     const updated = await api('/api/state?week=' + selectedWeek);
     if (state && currentRequest === requestNumber && !demo && !editor.open && getRoute().view === 'scores' &&
-        JSON.stringify(state.entries) !== JSON.stringify(updated.entries)) {
+        ['entries', 'members', 'projects'].some((key) => JSON.stringify(state[key]) !== JSON.stringify(updated[key]))) {
       state = { ...updated, memberId: selectMember(updated.members) };
       render();
     }
@@ -415,6 +663,21 @@ form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = form.querySelector('[type="submit"]');
   const data = new FormData(form);
+  if (editing.type === 'roster') {
+    button.disabled = true;
+    formMessage.textContent = '';
+    try {
+      await updateRoster(editing.kind, editing.item, Object.fromEntries(data));
+      editor.close();
+      await load();
+      notify('设置已保存');
+    } catch (error) {
+      formMessage.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
   const { memberId, projectId, revision, week: reportWeek } = editing;
   const tasks = taskValues();
   const progress = data.get('progress').trim();
@@ -435,6 +698,7 @@ form.addEventListener('submit', async (event) => {
       const others = records().filter((entry) => entry.member_id !== memberId || entry.project_id !== projectId);
       sessionStorage.setItem('robot-notebook-demo:' + reportWeek, JSON.stringify([...others, saved]));
     } else {
+      await uploadPendingImages([progress, blockers, nextSteps].join('\n'));
       await api('/api/entry', { week: reportWeek, memberId, projectId, revision, tasks, progress, blockers, nextSteps });
     }
     sessionStorage.setItem(personStorage, memberId);

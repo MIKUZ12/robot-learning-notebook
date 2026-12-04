@@ -38,6 +38,8 @@
   <dialog id="editor" aria-labelledby="dialog-title">
     <form id="editor-form">
       <header class="dialog-head"><h2 id="dialog-title"></h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></header>
+      <input id="markdown-file" type="file" accept=".md,.markdown,text/markdown" hidden>
+      <input id="image-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
       <div id="form-fields" class="form-fields"></div>
       <footer class="dialog-actions">
         <p id="form-message" role="status"></p>
