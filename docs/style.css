@@ -154,6 +154,9 @@ dialog::backdrop { background: #1e1b167a; }
 .body-editor-toolbar { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; justify-content: space-between; margin-bottom: 4px; }
 .media-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .media-actions .secondary { min-height: 28px; padding: 3px 7px; font-size: .82rem; }
-.media-preview { border: 1px solid var(--line); padding: 8px; background: var(--paper); max-height: 335px; overflow: auto; }
-.media-preview .report-media img, .media-preview .report-media video { max-height: 200px; }
+.report-editor { min-height: 88px; border: 1px solid var(--line); border-radius: 3px; padding: 8px; background: #fff; white-space: pre-wrap; overflow-wrap: anywhere; }
+.report-editor:empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; }
+.report-editor.drop-target { border-color: var(--accent); outline: 1px dashed var(--accent); outline-offset: -3px; background: var(--paper); }
+.report-editor .report-media { width: fit-content; max-width: 100%; }
+.report-editor .report-media img, .report-editor .report-media video { max-height: 250px; }
 .media-remove { margin-inline-start: 8px; padding: 1px 4px; background: transparent; border: 0; color: var(--accent); text-decoration: underline; }

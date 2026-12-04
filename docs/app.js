@@ -11,7 +11,10 @@ const write = document.querySelector('#write');
 const markdownFile = document.querySelector('#markdown-file');
 const mediaFiles = document.querySelector('#media-files');
 const mediaObjectUrls = new Map();
-const mediaFields = new WeakSet();
+const loadingMedia = new WeakSet();
+const editorRanges = new WeakMap();
+const reportBodyNames = ['progress', 'blockers', 'nextSteps'];
+const caretMarker = '\u200b';
 const mediaTypes = {
   image: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
   video: ['video/mp4', 'video/webm']
@@ -191,7 +194,7 @@ function scoreTag(entry) {
   return '<span class="pill">' + (entry?.total ? entry.done + '/' + entry.total + ' · ' + percent(entry.done, entry.total) : entry ? '待评分' : '未填写') + '</span>';
 }
 
-function renderMarkdown(text, preview = false) {
+function renderMarkdown(text, editable = false) {
   let output = '';
   let cursor = 0;
   for (const match of markdownLinks(text)) {
@@ -209,11 +212,12 @@ function renderMarkdown(text, preview = false) {
           ? '<button class="secondary" type="button" data-play-video>加载视频</button>'
           : '<span class="hint" data-media-status>加载图片中…</span>')
         : '';
-      const remove = preview ? '<button class="media-remove" type="button" data-remove-media="' + match.index +
-        '" data-length="' + whole.length + '" aria-label="移除' + h(label || '附件') + '">移除</button>' : '';
-      output += '<figure class="report-media">' + player + pending +
+      const remove = editable ? '<button class="media-remove" type="button" data-remove-media aria-label="移除' +
+        h(label || '附件') + '">移除</button>' : '';
+      const token = editable ? ' contenteditable="false" data-report-token="' + h(whole) + '"' : '';
+      output += '<figure class="report-media"' + token + '>' + player + pending +
         ((label || remove) ? '<figcaption>' + h(label) + remove + '</figcaption>' : '') + '</figure>';
-    } else if (link) {
+    } else if (link && !editable) {
       output += '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + h(link) + '">' + h(label) + '</a>';
     } else {
       output += h(whole);
@@ -225,7 +229,7 @@ function renderMarkdown(text, preview = false) {
 
 function clearMedia(container) {
   for (const [node, url] of mediaObjectUrls) {
-    if (container.contains(node) || !node.isConnected) {
+    if (container?.contains(node) || !node.isConnected) {
       URL.revokeObjectURL(url);
       mediaObjectUrls.delete(node);
     }
@@ -250,7 +254,10 @@ async function demoMedia(id, file) {
 }
 
 async function showMedia(node, pendingFiles, play) {
+  if (loadingMedia.has(node)) return;
   const status = node.parentElement.querySelector('[data-media-status], [data-play-video]');
+  if (!status) return;
+  loadingMedia.add(node);
   const video = node.tagName === 'VIDEO';
   const id = node.dataset.mediaId;
   if (play) {
@@ -277,6 +284,8 @@ async function showMedia(node, pendingFiles, play) {
   } catch {
     status.textContent = video ? '视频加载失败，点击重试' : '图片暂时无法加载。';
     if (play) status.disabled = false;
+  } finally {
+    loadingMedia.delete(node);
   }
 }
 
@@ -385,15 +394,107 @@ function render() {
   renderNav(view === 'member' ? 'mine' : view);
 }
 
-function textarea(name, label, value, required = '') {
+function reportBody(name, label, value) {
   const id = 'body-' + name;
-  return '<div class="body-editor" data-body-field="' + name + '"><div class="body-editor-toolbar">' +
-    '<label for="' + id + '">' + label + '</label><div class="media-actions">' +
+  return '<div class="body-editor"><div class="body-editor-toolbar">' +
+    '<span id="' + id + '-label">' + label + '</span><div class="media-actions">' +
     '<button type="button" class="secondary" data-insert-media="image">插入图片</button>' +
-    '<button type="button" class="secondary" data-insert-media="video">插入视频</button>' +
-    '<button type="button" class="secondary" data-preview-media aria-expanded="false" aria-controls="' + id + '-preview">预览</button></div></div>' +
-    '<textarea id="' + id + '" name="' + name + '" rows="3" maxlength="5000" ' + required + '>' + h(value ?? '') + '</textarea>' +
-    '<div id="' + id + '-preview" class="body-text media-preview" hidden></div></div>';
+    '<button type="button" class="secondary" data-insert-media="video">插入视频</button></div></div>' +
+    '<div class="report-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="' +
+    id + '-label" data-body-field="' + name + '" data-placeholder="输入正文、拖入或粘贴图片和视频">' +
+    renderMarkdown(value ?? '', true) + '</div></div>';
+}
+
+function serializeBody(input) {
+  let text = '';
+  for (const node of input.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) text += node.data.replaceAll(caretMarker, '');
+    else if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.dataset.reportToken) text += node.dataset.reportToken;
+      else if (node.tagName === 'BR') text += '\n';
+      else {
+        if ((node.tagName === 'DIV' || node.tagName === 'P') && text && !text.endsWith('\n')) text += '\n';
+        text += serializeBody(node);
+      }
+    }
+  }
+  return text;
+}
+
+function hydrateEditorMedia(container) {
+  for (const image of container.querySelectorAll('img[data-media-id]')) {
+    if (image.hidden && !image.src) showMedia(image, editing.media);
+  }
+  for (const video of container.querySelectorAll('video[data-media-id]')) {
+    if (video.hidden && editing.media.has(video.dataset.mediaId)) {
+      video.preload = 'metadata';
+      showMedia(video, editing.media);
+    }
+  }
+}
+
+function selectionFor(input) {
+  const selection = document.getSelection();
+  if (selection.rangeCount) {
+    const active = selection.getRangeAt(0);
+    if (input.contains(active.startContainer) && input.contains(active.endContainer)) return active.cloneRange();
+  }
+  const previous = editorRanges.get(input);
+  if (previous && input.contains(previous.endContainer)) return previous.cloneRange();
+  return endOfBody(input);
+}
+
+function endOfBody(input) {
+  const range = document.createRange();
+  range.selectNodeContents(input);
+  range.collapse(false);
+  return range;
+}
+
+function setEditorSelection(input, range) {
+  input.focus({ preventScroll: true });
+  const selection = document.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  editorRanges.set(input, range.cloneRange());
+}
+
+function dropRange(input, x, y) {
+  const figure = document.elementFromPoint(x, y)?.closest('[data-report-token]');
+  if (figure && input.contains(figure)) {
+    const range = document.createRange();
+    const rect = figure.getBoundingClientRect();
+    range.selectNode(figure);
+    range.collapse(y < rect.top + rect.height / 2);
+    return range;
+  }
+  const position = document.caretPositionFromPoint?.(x, y);
+  if (position && input.contains(position.offsetNode)) {
+    const range = document.createRange();
+    range.setStart(position.offsetNode, position.offset);
+    return range;
+  }
+  const range = document.caretRangeFromPoint?.(x, y);
+  return range && input.contains(range.startContainer) ? range : endOfBody(input);
+}
+
+function insertInBody(input, range, text, replaceSelection = false) {
+  if (!replaceSelection) range.collapse(false);
+  const template = document.createElement('template');
+  template.innerHTML = renderMarkdown(text, true);
+  let caret = template.content.lastChild;
+  if (caret?.nodeType !== Node.TEXT_NODE || text.endsWith('\n')) {
+    caret = document.createTextNode(caretMarker);
+    template.content.append(caret);
+  }
+  range.deleteContents();
+  range.insertNode(template.content);
+  range.setStart(caret, caret.length);
+  range.collapse(true);
+  setEditorSelection(input, range);
+  editing.dirty = true;
+  clearMedia();
+  hydrateEditorMedia(input);
 }
 
 function options(items, selected, label) {
@@ -453,12 +554,12 @@ function entryFields(memberId, projectId) {
     '<section aria-labelledby="task-label"><div class="task-heading"><strong id="task-label">本周任务</strong>' +
     '<button class="secondary" type="button" data-add-task>＋ 添加任务</button></div>' +
     '<div class="task-list">' + tasks.map(taskRow).join('') + '</div><small id="live-score" aria-live="polite"></small></section>' +
-    textarea('progress', '本周进展', entry?.progress, 'required') +
-    textarea('blockers', '问题与风险（选填）', entry?.blockers) +
-    textarea('nextSteps', '下周计划（选填）', entry?.next_steps) +
+    reportBody('progress', '本周进展', entry?.progress) +
+    reportBody('blockers', '问题与风险（选填）', entry?.blockers) +
+    reportBody('nextSteps', '下周计划（选填）', entry?.next_steps) +
     (demo ? '<p class="demo-hint">示例周报仅保存在当前标签页。</p>' : '');
   refreshTaskControls();
-  revealExistingMedia();
+  hydrateEditorMedia(fields);
 }
 
 function openEntry(projectId = '', memberId = state?.memberId ?? '') {
@@ -503,10 +604,13 @@ async function importMarkdown(file) {
     editing.week = week;
     editing.media.clear();
     entryFields(members[0].id, projects[0].id);
-    for (const name of ['progress', 'blockers', 'nextSteps']) form.elements[name].value = parsed[name];
+    clearMedia(fields);
+    for (const name of reportBodyNames) {
+      fields.querySelector('[data-body-field="' + name + '"]').innerHTML = renderMarkdown(parsed[name], true);
+    }
     fields.querySelector('.task-list').innerHTML = parsed.tasks.map(taskRow).join('');
     refreshTaskControls();
-    revealExistingMedia();
+    hydrateEditorMedia(fields);
     editing.dirty = true;
     formMessage.textContent = '已导入，请核对后保存。';
   } catch (error) {
@@ -514,35 +618,12 @@ async function importMarkdown(file) {
   }
 }
 
-function revealExistingMedia() {
-  for (const field of fields.querySelectorAll('.body-editor')) {
-    const text = field.querySelector('textarea').value;
-    if (Array.from(markdownLinks(text)).some(([, embedded, , value]) => embedded && markdownMedia(value))) {
-      previewField(field);
-    }
-  }
-}
-
-function previewField(field, open = true) {
-  const preview = field.querySelector('.media-preview');
-  const input = field.querySelector('textarea');
-  const button = field.querySelector('[data-preview-media]');
-  clearMedia(preview);
-  button.setAttribute('aria-expanded', String(open));
-  button.textContent = open ? '编辑正文' : '预览';
-  preview.hidden = !open;
-  input.hidden = open && Boolean(input.value.trim());
-  preview.innerHTML = open ? (renderMarkdown(input.value, true) || '<span class="hint">暂无内容</span>') : '';
-  preview.querySelectorAll('img[data-media-id]').forEach((image) => showMedia(image, editing.media));
-}
-
-async function addMedia(files, input, position, kind) {
+async function addMedia(files, input, target, kind) {
   if (!input?.isConnected || !files.length) return;
   const submit = form.querySelector('[type="submit"]');
   if (submit.disabled) return;
   submit.disabled = true;
   const draft = editing;
-  const original = input.value;
   try {
     const entries = [];
     for (const file of files) {
@@ -559,24 +640,42 @@ async function addMedia(files, input, position, kind) {
       entries.push({ id, file, tag: '![' + label + '](' + prefix + 'attachment:' + id + ')' });
     }
     if (editing !== draft || !input.isConnected) return;
-    const index = input.value === original ? position : input.selectionEnd;
-    const before = input.value.slice(0, index);
-    const after = input.value.slice(index);
-    const prefix = before && !before.endsWith('\n\n') ? (before.endsWith('\n') ? '\n' : '\n\n') : '';
-    const suffix = after && !after.startsWith('\n\n') ? (after.startsWith('\n') ? '\n' : '\n\n') : '';
-    const insert = prefix + entries.map((item) => item.tag).join('\n\n') + suffix;
-    if (input.value.length + insert.length > input.maxLength) throw new Error('该栏正文与附件引用合计最多 5000 字。');
+    const text = entries.map((item) => item.tag).join('');
+    if (serializeBody(input).length + text.length > 5000) throw new Error('该栏正文与附件引用合计最多 5000 字。');
     for (const item of entries) draft.media.set(item.id, item.file);
-    input.setRangeText(insert, index, index, 'end');
-    draft.dirty = true;
+    const range = input.contains(target.endContainer) ? target : selectionFor(input);
+    insertInBody(input, range, text);
     formMessage.textContent = '';
-    const field = input.closest('.body-editor');
-    previewField(field);
-    field.querySelector('[data-preview-media]').focus();
   } catch (error) {
     if (editor.open && editing === draft) formMessage.textContent = error.message;
   } finally {
     if (editing === draft) submit.disabled = false;
+  }
+}
+
+function insertTransfer(input, range, transfer) {
+  const files = transfer.files.length ? [...transfer.files]
+    : [...(transfer.items ?? [])].filter((item) => item.kind === 'file').map((item) => item.getAsFile()).filter(Boolean);
+  if (files.length) {
+    addMedia(files, input, range);
+    return;
+  }
+  const text = transfer.getData('text/plain') || transfer.getData('text/uri-list').split(/\r?\n/).find((line) => line && !line.startsWith('#'));
+  const url = text && httpsUrl(text.trim());
+  let media = url && /\.(png|jpe?g|webp|gif|mp4|webm)$/i.test(new URL(url).pathname) ? markdownMedia(url) : null;
+  if (!media && (!text || url)) {
+    const fragment = document.createElement('template');
+    fragment.innerHTML = transfer.getData('text/html');
+    const copied = fragment.content.querySelector('img[src], video[src], video source[src]');
+    const source = copied && httpsUrl(copied.getAttribute('src'));
+    if (source) media = { kind: copied.tagName === 'IMG' ? 'image' : 'video', url: source };
+  }
+  if (media) {
+    const video = media.kind === 'video';
+    const destination = media.url.replaceAll('(', '%28').replaceAll(')', '%29');
+    insertInBody(input, range, '![' + (video ? '视频](video:' : '图片](') + destination + ')', true);
+  } else if (text) {
+    insertInBody(input, range, text, true);
   }
 }
 
@@ -675,30 +774,31 @@ document.addEventListener('click', (event) => {
   if ('importMarkdown' in button.dataset &&
       (!editing.dirty || window.confirm('导入会替换表单里未保存的内容。继续导入吗？'))) markdownFile.click();
   if (button.dataset.insertMedia) {
-    const input = button.closest('.body-editor').querySelector('textarea');
+    const input = button.closest('.body-editor').querySelector('.report-editor');
     const kind = button.dataset.insertMedia;
-    mediaPickerTarget = { input, kind, position: mediaFields.has(input) ? input.selectionEnd : input.value.length };
+    mediaPickerTarget = { input, kind, range: selectionFor(input) };
     mediaFiles.accept = mediaTypes[kind].join(',');
     mediaFiles.click();
-  }
-  if ('previewMedia' in button.dataset) {
-    const field = button.closest('.body-editor');
-    const open = button.getAttribute('aria-expanded') !== 'true';
-    previewField(field, open);
-    if (!open) field.querySelector('textarea').focus();
   }
   if ('playVideo' in button.dataset) {
     const video = button.parentElement.querySelector('video');
     showMedia(video, fields.contains(video) ? editing.media : undefined, true);
   }
   if ('removeMedia' in button.dataset) {
-    const field = button.closest('.body-editor');
-    const input = field.querySelector('textarea');
-    const start = Number(button.dataset.removeMedia);
-    input.setRangeText('', start, start + Number(button.dataset.length), 'end');
+    const figure = button.closest('[data-report-token]');
+    const input = figure.closest('.report-editor');
+    const range = document.createRange();
+    range.setStartBefore(figure);
+    range.collapse(true);
+    clearMedia(figure);
+    const next = figure.nextSibling;
+    if (next?.nodeType === Node.TEXT_NODE && next.data.startsWith(caretMarker)) {
+      next.deleteData(0, 1);
+      if (!next.data) next.remove();
+    }
+    figure.remove();
     editing.dirty = true;
-    previewField(field);
-    (input.hidden ? field.querySelector('[data-preview-media]') : input).focus();
+    setEditorSelection(input, range);
   }
   if ('editRoster' in button.dataset) openRosterEditor(button.dataset.kind, button.dataset.id);
   if ('toggleRoster' in button.dataset) toggleRoster(button);
@@ -731,18 +831,47 @@ mediaFiles.addEventListener('change', () => {
   const target = mediaPickerTarget;
   mediaFiles.value = '';
   mediaPickerTarget = null;
-  if (target && editor.open) addMedia(files, target.input, target.position, target.kind);
+  if (target && editor.open) addMedia(files, target.input, target.range, target.kind);
 });
-fields.addEventListener('focusin', (event) => {
-  if (event.target.matches('.body-editor textarea')) mediaFields.add(event.target);
+document.addEventListener('selectionchange', () => {
+  const selection = document.getSelection();
+  const input = document.activeElement?.closest('.report-editor');
+  if (input && selection.rangeCount) {
+    const range = selection.getRangeAt(0);
+    if (input.contains(range.startContainer) && input.contains(range.endContainer)) editorRanges.set(input, range.cloneRange());
+  }
 });
 fields.addEventListener('paste', (event) => {
-  const input = event.target;
-  if (!input.matches('.body-editor textarea')) return;
-  const files = [...event.clipboardData.files];
-  if (!files.length) return;
+  const input = event.target.closest('.report-editor');
+  if (!input || !event.clipboardData) return;
   event.preventDefault();
-  addMedia(files, input, input.selectionEnd);
+  insertTransfer(input, selectionFor(input), event.clipboardData);
+});
+fields.addEventListener('dragover', (event) => {
+  const input = event.target.closest('.report-editor');
+  if (!input) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+  input.classList.add('drop-target');
+});
+fields.addEventListener('dragleave', (event) => {
+  const input = event.target.closest('.report-editor');
+  if (input && !input.contains(event.relatedTarget)) input.classList.remove('drop-target');
+});
+fields.addEventListener('drop', (event) => {
+  const input = event.target.closest('.report-editor');
+  if (!input) return;
+  event.preventDefault();
+  input.classList.remove('drop-target');
+  insertTransfer(input, dropRange(input, event.clientX, event.clientY), event.dataTransfer);
+});
+fields.addEventListener('beforeinput', (event) => {
+  const input = event.target.closest('.report-editor');
+  if (!input || !event.cancelable || event.isComposing) return;
+  if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') {
+    event.preventDefault();
+    insertInBody(input, selectionFor(input), '\n', true);
+  }
 });
 personPicker.addEventListener('change', () => {
   if (!state) return;
@@ -780,19 +909,24 @@ setInterval(async () => {
 fields.addEventListener('change', (event) => {
   const { name, value } = event.target;
   if (!['memberId', 'projectId'].includes(name)) return;
+  const memberId = name === 'memberId' ? value : editing.memberId;
+  const projectId = name === 'projectId' ? value : editing.projectId;
+  if (!editing[name] && !find(memberId, projectId)) {
+    editing[name] = value;
+    return;
+  }
   if (editing.dirty && !window.confirm('切换成员或项目会放弃当前未保存的修改。继续吗？')) {
     event.target.value = editing[name];
     return;
   }
-  entryFields(name === 'memberId' ? value : editing.memberId, name === 'projectId' ? value : editing.projectId);
+  entryFields(memberId, projectId);
   fields.querySelector('select[name="' + name + '"]').focus();
 });
 fields.addEventListener('input', (event) => {
   if (event.target.tagName !== 'SELECT') {
     editing.dirty = true;
     updateLiveScore();
-    const field = event.target.closest('.body-editor');
-    if (field && !field.querySelector('.media-preview').hidden) previewField(field);
+    clearMedia();
   }
 });
 editor.addEventListener('close', () => clearMedia(fields));
@@ -820,9 +954,12 @@ form.addEventListener('submit', async (event) => {
   }
   const { memberId, projectId, revision, week: reportWeek } = editing;
   const tasks = taskValues();
-  const progress = data.get('progress').trim();
-  const blockers = data.get('blockers').trim();
-  const nextSteps = data.get('nextSteps').trim();
+  const [progress, blockers, nextSteps] = reportBodyNames.map((name) =>
+    serializeBody(fields.querySelector('[data-body-field="' + name + '"]')).trim());
+  if ([progress, blockers, nextSteps].some((body) => body.length > 5000)) {
+    formMessage.textContent = '每栏正文与附件引用合计最多 5000 字。';
+    return;
+  }
   if (!progress || tasks.some((task) => !task.text)) {
     formMessage.textContent = '请填写每项任务及本周进展。';
     return;
