@@ -2,6 +2,7 @@ import { httpsUrl, markdownLinks, markdownMedia, parseWeeklyMarkdown } from './w
 
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
+const topbar = document.querySelector('.topbar');
 const editor = document.querySelector('#editor');
 const form = document.querySelector('#editor-form');
 const fields = document.querySelector('#form-fields');
@@ -142,6 +143,13 @@ function renderWeek() {
 
 async function load() {
   const serial = ++requestNumber;
+  const { view } = getRoute();
+  if (view === 'help') {
+    renderHelp();
+    return;
+  }
+  topbar.hidden = false;
+  renderNav(view);
   state = undefined;
   renderWeek();
   write.hidden = true;
@@ -163,7 +171,7 @@ async function load() {
 
 function renderNav(view) {
   const link = (key, label) => '<a class="nav-link" href="#' + key + '"' + current(view === key) + '>' + label + '</a>';
-  nav.innerHTML = link('matrix', '项目进展') + link('mine', '成员周报') + link('scores', '评分汇总') + link('manage', '管理');
+  nav.innerHTML = link('matrix', '项目进展') + link('mine', '成员周报') + link('scores', '评分汇总') + link('manage', '管理') + link('help', '使用指南');
 }
 
 function projectStrip(id) {
@@ -382,9 +390,37 @@ function trash() {
     (rows ? '<ul class="roster-list">' + rows + '</ul>' : '<p class="message">本周没有已删除的周报。</p>');
 }
 
+function renderHelp() {
+  topbar.hidden = true;
+  clearMedia(main);
+  main.innerHTML = '<article class="usage-guide">' +
+    '<header class="page-heading"><h1>使用指南</h1></header>' +
+    '<section><h2>进入团队空间</h2><p>打开团队分享的填写链接，页面顶部显示「团队周报」，无需登录。直接打开网站时会显示「示例数据」，可以在当前标签页试填。</p></section>' +
+    '<section><h2>查看和填写周报</h2><ol>' +
+    '<li>先在右上角选择周次。矩阵里每行是一位成员，每列是一个项目，点已填写的格子可看正文。</li>' +
+    '<li>点「添加周报」，选择成员和项目，列出本周任务，勾选已完成的任务。</li>' +
+    '<li>填写本周进展，按需补充问题与风险、下周计划，然后点「保存」。</li>' +
+    '</ol><p>要修改自己的周报，到「成员周报」选择自己的名字，找到对应项目，点「编辑周报」。</p></section>' +
+    '<section><h2>插入图片和视频</h2><p>把文件拖到想插入的正文位置，或把光标放好后按 <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> 粘贴。也可以点正文栏旁的「插入图片」或「插入视频」。附件会直接显示在正文中。</p>' +
+    '<p class="hint">图片支持 PNG、JPEG、WebP、GIF，每张最多 10 MB。视频支持 MP4、WebM，每段最多 25 MB。</p></section>' +
+    '<section><h2>导入 Markdown</h2><p>按格式指南整理原始周报，也可以把指南和原始材料交给 coding agent。生成 <code>.md</code> 文件后，从「添加周报 → 导入 Markdown」打开，核对成员、项目、周次和任务清单，再点保存。</p>' +
+    '<p><a class="text-link" href="./weekly-guideline.md" download>下载 Markdown 格式指南</a></p></section>' +
+    '<section><h2>看评分汇总</h2><p>单份周报的完成率是已完成任务数除以计划任务数。「评分汇总」将任务数加总后再计算。例如两份周报分别完成 2/3 和 1/2，汇总就是 3/5，也就是 60%。</p></section>' +
+    '<section><h2>管理成员、项目和周报</h2><p>在「管理」中可以新增、改名、移除或恢复成员和项目。移除后，已有周报仍可在对应周次查看。</p>' +
+    '<p>删除单条周报时，打开矩阵中已填写的格子，点详情底部的「删除周报」。删除会把它从矩阵和评分汇总中移除，可到「管理 → 已删除周报」恢复。</p></section>' +
+    '</article>';
+  document.title = '使用指南 · manifold-sz';
+  renderNav('help');
+}
+
 function render() {
-  if (!state) return;
   let { view, id } = getRoute();
+  if (view === 'help') {
+    renderHelp();
+    return;
+  }
+  if (!state) return;
+  topbar.hidden = false;
   const project = state.projects.find((item) => item.id === id);
   const member = state.members.find((item) => item.id === (view === 'mine' ? state.memberId : id));
   const detailProject = state.projects.find((item) => item.id === location.hash.split('/')[2]);
