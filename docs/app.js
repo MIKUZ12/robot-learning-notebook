@@ -385,7 +385,7 @@ function render() {
   main.innerHTML = content;
   main.querySelectorAll('img[data-media-id]').forEach((image) => showMedia(image));
   document.querySelector('#mode-label').textContent = demo ? '示例数据' : '团队周报';
-  document.title = label + ' · 机器人学习研究站';
+  document.title = label + ' · manifold-sz';
   write.hidden = view === 'manage';
   personPicker.hidden = view !== 'mine';
   personPicker.innerHTML = '<option value="">选择成员</option>' + visibleItems('members').map((item) =>

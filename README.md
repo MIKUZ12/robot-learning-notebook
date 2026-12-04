@@ -1,4 +1,4 @@
-# 机器人学习研究站
+# manifold-sz
 
 [在线网站](https://mikuz12.github.io/robot-learning-notebook/)
 
