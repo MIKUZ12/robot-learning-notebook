@@ -98,12 +98,12 @@ function demoRoster(kind, defaults) {
 }
 
 function demoEntries(selectedWeek = week) {
-  const remembered = JSON.parse(sessionStorage.getItem('robot-notebook-demo:' + selectedWeek) || '[]');
-  const defaults = selectedWeek === currentWeek ? example : [];
-  return [...defaults, ...remembered].filter((record) => {
-    const edited = remembered.find((item) => item.member_id === record.member_id && item.project_id === record.project_id);
-    return !edited || edited === record;
-  });
+  const stored = sessionStorage.getItem('robot-notebook-demo:' + selectedWeek);
+  return stored === null ? (selectedWeek === currentWeek ? example : []) : JSON.parse(stored);
+}
+
+function demoTrash(selectedWeek = week) {
+  return JSON.parse(sessionStorage.getItem('robot-notebook-trash:' + selectedWeek) || '[]');
 }
 
 function getRoute() {
@@ -148,7 +148,7 @@ async function load() {
   main.innerHTML = '<p class="message" role="status">正在加载团队周报…</p>';
   try {
     const result = demo
-      ? { projects: demoRoster('projects', exampleProjects), members: demoRoster('members', exampleMembers), entries: demoEntries() }
+      ? { projects: demoRoster('projects', exampleProjects), members: demoRoster('members', exampleMembers), entries: demoEntries(), deletedEntries: demoTrash() }
       : await api('/api/state?week=' + week);
     if (serial !== requestNumber) return;
     state = { ...result, memberId: selectMember(result.members) ?? (demo ? exampleMembers[0].id : null) };
@@ -358,8 +358,28 @@ function rosterSection(kind) {
 }
 
 function manage() {
-  return '<header class="page-heading"><div><h1>成员与项目</h1><p>改名会同步到已有周报。移除后可以恢复，历史周报继续保留。</p></div></header>' +
+  return '<header class="page-heading"><div><h1>成员与项目</h1><p>改名会同步到已有周报。移除后可以恢复，历史周报继续保留。</p></div>' +
+    '<a class="secondary" href="#trash">已删除周报</a></header>' +
     '<div class="roster-grid">' + rosterSection('members') + rosterSection('projects') + '</div>';
+}
+
+function trash() {
+  const timestamp = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
+  });
+  const rows = (state.deletedEntries ?? []).map((entry) => {
+    const member = state.members.find((item) => item.id === entry.member_id);
+    const project = state.projects.find((item) => item.id === entry.project_id);
+    const summary = (entry.summary ?? entry.progress ?? '').split('\n')[0].split('![')[0].slice(0, 70);
+    const time = entry.deletedAt ? timestamp.format(new Date(entry.deletedAt)) : '';
+    const meta = [time, summary].filter(Boolean).join(' · ');
+    return '<li class="roster-row"><div><strong>' + h(member?.name ?? '成员') + ' · ' + h(project?.name ?? '项目') + '</strong>' +
+      (meta ? '<p class="hint">' + h(meta) + '</p>' : '') +
+      '</div><button class="secondary" type="button" data-restore-report="' + h(entry.id) + '">恢复</button></li>';
+  }).join('');
+  return '<header class="page-heading"><div><h1>已删除周报</h1><p>显示所选周次的已删除记录。</p></div>' +
+    '<a class="secondary" href="#manage">返回管理</a></header>' +
+    (rows ? '<ul class="roster-list">' + rows + '</ul>' : '<p class="message">本周没有已删除的周报。</p>');
 }
 
 function render() {
@@ -375,23 +395,26 @@ function render() {
     const selected = find(member.id, detailProject.id);
     content = '<header class="page-heading"><div><h1>' + h(member.name + ' · ' + detailProject.name) + '</h1><p><a class="text-link" href="#project/' +
       detailProject.id + '">查看项目</a> · <a class="text-link" href="#member/' + h(member.id) + '">查看成员周报</a></p></div></header>' +
-      recordCard(selected, member, detailProject, 'project');
+      recordCard(selected, member, detailProject, 'project') +
+      (selected ? '<div class="card-actions"><button class="secondary report-delete" type="button" data-delete-report data-member-id="' +
+        h(member.id) + '" data-project-id="' + h(detailProject.id) + '">删除周报</button></div>' : '');
     label = '进展详情';
   } else if (view === 'mine' || (view === 'member' && member)) { content = memberPage(member, view === 'mine'); label = view === 'mine' ? '成员周报' : member.name; }
   else if (view === 'scores') { content = scores(); label = '评分汇总'; }
   else if (view === 'manage') { content = manage(); label = '管理'; }
+  else if (view === 'trash') { content = trash(); label = '已删除周报'; }
   else { view = 'matrix'; content = matrix(); label = '项目进展'; }
   clearMedia(main);
   main.innerHTML = content;
   main.querySelectorAll('img[data-media-id]').forEach((image) => showMedia(image));
   document.querySelector('#mode-label').textContent = demo ? '示例数据' : '团队周报';
   document.title = label + ' · manifold-sz';
-  write.hidden = view === 'manage';
+  write.hidden = view === 'manage' || view === 'trash';
   personPicker.hidden = view !== 'mine';
   personPicker.innerHTML = '<option value="">选择成员</option>' + visibleItems('members').map((item) =>
     '<option value="' + h(item.id) + '"' + (state.memberId === item.id ? ' selected' : '') + '>' + h(item.name) + '</option>'
   ).join('');
-  renderNav(view === 'member' ? 'mine' : view);
+  renderNav(view === 'member' ? 'mine' : view === 'trash' ? 'manage' : view);
 }
 
 function reportBody(name, label, value) {
@@ -587,7 +610,7 @@ async function importMarkdown(file) {
     const parsed = parseWeeklyMarkdown(await file.text());
     let result = state;
     if (parsed.week !== week) {
-      result = demo ? { ...state, entries: demoEntries(parsed.week) } : await api('/api/state?week=' + parsed.week);
+      result = demo ? { ...state, entries: demoEntries(parsed.week), deletedEntries: demoTrash(parsed.week) } : await api('/api/state?week=' + parsed.week);
     }
     if (!editor.open || editing !== draft) return;
     const matches = (kind, name) => liveItems(result[kind]).filter((item) => item.name === name);
@@ -748,6 +771,64 @@ async function toggleRoster(button) {
   }
 }
 
+function saveDemoTrash(reportWeek, entries, deleted) {
+  sessionStorage.setItem('robot-notebook-demo:' + reportWeek, JSON.stringify(entries));
+  sessionStorage.setItem('robot-notebook-trash:' + reportWeek, JSON.stringify(deleted));
+}
+
+async function deleteReport(button) {
+  if (!state) return;
+  const { memberId, projectId } = button.dataset;
+  const entry = find(memberId, projectId);
+  if (!entry) return;
+  if (!window.confirm('删除这条周报？它会从汇总中移除，并可在「已删除周报」里恢复。')) return;
+  const reportWeek = week;
+  button.disabled = true;
+  try {
+    if (demo) {
+      const removed = { ...entry, id: crypto.randomUUID(), deletedAt: new Date().toISOString() };
+      saveDemoTrash(reportWeek, records().filter((item) => item !== entry), [removed, ...state.deletedEntries]);
+    } else {
+      await api('/api/trash', { action: 'delete', week: reportWeek, memberId, projectId, revision: entry.revision });
+    }
+    if (week === reportWeek && getRoute().view === 'record') {
+      history.replaceState(null, '', location.pathname + location.search + '#matrix');
+    }
+    await load();
+    notify('周报已删除');
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function restoreReport(button) {
+  if (!state) return;
+  const id = button.dataset.restoreReport;
+  const reportWeek = week;
+  button.disabled = true;
+  try {
+    if (demo) {
+      const removed = state.deletedEntries.find((item) => item.id === id);
+      if (!removed) return;
+      if (find(removed.member_id, removed.project_id)) {
+        throw new Error('同一成员和项目已有周报。先删除现有周报，再恢复这一条。');
+      }
+      const { id: removedId, deletedAt, ...entry } = removed;
+      saveDemoTrash(reportWeek, [...records(), entry], state.deletedEntries.filter((item) => item.id !== removedId));
+    } else {
+      await api('/api/trash', { action: 'restore', week: reportWeek, id });
+    }
+    await load();
+    notify('周报已恢复');
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function onChangeWeek(next) {
   week = next;
   syncUrl();
@@ -802,6 +883,8 @@ document.addEventListener('click', (event) => {
   }
   if ('editRoster' in button.dataset) openRosterEditor(button.dataset.kind, button.dataset.id);
   if ('toggleRoster' in button.dataset) toggleRoster(button);
+  if ('deleteReport' in button.dataset) deleteReport(button);
+  if ('restoreReport' in button.dataset) restoreReport(button);
   if ('addTask' in button.dataset) {
     const list = fields.querySelector('.task-list');
     list.insertAdjacentHTML('beforeend', taskRow());

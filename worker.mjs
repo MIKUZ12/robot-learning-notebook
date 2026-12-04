@@ -1,6 +1,7 @@
 const pagesOrigin = 'https://mikuz12.github.io';
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
 const fail = (message, status) => json({ message }, status);
+const entryColumns = 'week, project_id, member_id, progress, blockers, next_steps, done, total, tasks_json';
 
 function validWeek(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -55,13 +56,63 @@ async function getState(db, week, team) {
   const [members, projects] = await Promise.all([
     rosterFor(db, team, 'members'), rosterFor(db, team, 'projects')
   ]);
-  const { results: entries } = await db.prepare(
-    'SELECT member_id, project_id, progress, blockers, next_steps, done, total, revision, tasks_json FROM entries WHERE week = ?'
-  ).bind(week).all();
+  const [{ results: entries }, { results: deletedEntries }] = await Promise.all([
+    db.prepare('SELECT ' + entryColumns + ', revision FROM entries WHERE week = ?').bind(week).all(),
+    db.prepare(
+      "SELECT id, member_id, project_id, substr(progress, 1, 120) AS summary, replace(deleted_at, ' ', 'T') || 'Z' AS deletedAt " +
+      'FROM deleted_entries WHERE week = ? ORDER BY deleted_at DESC, id'
+    ).bind(week).all()
+  ]);
   return json({
-    projects, members,
+    projects, members, deletedEntries,
     entries: entries.map(({ tasks_json, ...entry }) => ({ ...entry, tasks: tasks_json ? JSON.parse(tasks_json) : [] }))
   });
+}
+
+async function updateTrash(db, data) {
+  const { action, week } = data;
+  if (!validWeek(week)) return fail('周次格式无效。', 400);
+  if (action === 'delete') {
+    const { memberId, projectId, revision } = data;
+    if (typeof memberId !== 'string' || typeof projectId !== 'string' || !Number.isSafeInteger(revision) || revision < 1) {
+      return fail('请选择要删除的周报。', 400);
+    }
+    const id = crypto.randomUUID();
+    const key = [week, projectId, memberId, revision];
+    const exactEntry = 'week = ? AND project_id = ? AND member_id = ? AND revision = ?';
+    // Save a recovery copy and remove the live row in one transaction.
+    const [, removed] = await db.batch([
+      db.prepare(
+        'INSERT INTO deleted_entries (id, ' + entryColumns + ', revision) SELECT ?, ' +
+        entryColumns + ', revision FROM entries WHERE ' + exactEntry
+      ).bind(id, ...key),
+      db.prepare(
+        'DELETE FROM entries WHERE ' + exactEntry + ' AND EXISTS (SELECT 1 FROM deleted_entries WHERE id = ?)'
+      ).bind(...key, id)
+    ]);
+    return removed.meta.changes ? json({ id }) : fail('这条周报已更新或删除，请刷新后再试。', 409);
+  }
+  if (action !== 'restore' || typeof data.id !== 'string' || !/^[a-f0-9-]{36}$/.test(data.id)) {
+    return fail('请选择要恢复的周报。', 400);
+  }
+  try {
+    // A conflicting live report aborts this whole batch, leaving its recovery copy in the trash.
+    const [restored] = await db.batch([
+      db.prepare(
+        'INSERT INTO entries (' + entryColumns + ', revision) SELECT ' + entryColumns +
+        ', (SELECT MAX(other.revision) + 1 FROM deleted_entries AS other WHERE other.week = report.week ' +
+        'AND other.member_id = report.member_id AND other.project_id = report.project_id) ' +
+        'FROM deleted_entries AS report WHERE id = ? AND week = ?'
+      ).bind(data.id, week),
+      db.prepare('DELETE FROM deleted_entries WHERE id = ? AND week = ?').bind(data.id, week)
+    ]);
+    return restored.meta.changes ? json({ id: data.id }) : fail('这条已删除的周报找不到。', 404);
+  } catch (error) {
+    if (error.message.includes('UNIQUE constraint failed: entries.')) {
+      return fail('同一成员和项目已有周报。先删除现有周报，再恢复这一条。', 409);
+    }
+    throw error;
+  }
 }
 
 async function saveEntry(db, data, team, bucket) {
@@ -105,17 +156,19 @@ async function saveEntry(db, data, team, bucket) {
   }
   const activeRoster = 'NOT EXISTS (SELECT 1 FROM members WHERE id = ? AND active = 0) ' +
     'AND NOT EXISTS (SELECT 1 FROM projects WHERE id = ? AND active = 0)';
-  const result = revision === 0
+  const saved = revision === 0
     ? await db.prepare(
-      'INSERT INTO entries (week, project_id, member_id, progress, blockers, next_steps, done, total, tasks_json) ' +
-      'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ' + activeRoster + ' ON CONFLICT DO NOTHING'
-    ).bind(week, projectId, member.id, ...fields, member.id, project.id).run()
+      'INSERT INTO entries (' + entryColumns + ', revision) ' +
+      'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(revision) FROM deleted_entries ' +
+      'WHERE week = ? AND project_id = ? AND member_id = ?), 0) + 1 WHERE ' + activeRoster +
+      ' ON CONFLICT DO NOTHING RETURNING revision'
+    ).bind(week, projectId, member.id, ...fields, week, projectId, member.id, member.id, project.id).first()
     : await db.prepare(
       'UPDATE entries SET progress = ?, blockers = ?, next_steps = ?, done = ?, total = ?, tasks_json = ?, revision = revision + 1 ' +
-      'WHERE week = ? AND project_id = ? AND revision = ? AND member_id = ? AND ' + activeRoster
-    ).bind(...fields, week, projectId, revision, member.id, member.id, project.id).run();
-  return result.meta.changes ? json({ revision: revision + 1 })
-    : fail('这条进展已在另一处更新。请保留当前内容，刷新页面后再编辑。', 409);
+      'WHERE week = ? AND project_id = ? AND revision = ? AND member_id = ? AND ' + activeRoster + ' RETURNING revision'
+    ).bind(...fields, week, projectId, revision, member.id, member.id, project.id).first();
+  return saved ? json(saved)
+    : fail('这条周报已在另一处更新或删除。请保留当前内容，刷新页面后再编辑。', 409);
 }
 
 const mediaTypes = {
@@ -187,7 +240,7 @@ async function handleMedia(request, bucket, id, trustedOrigin) {
 
 async function handleApi(request, env, url, trustedOrigin) {
   const mediaId = url.pathname.match(/^\/api\/(?:image|media)\/([0-9a-f]{64})$/)?.[1];
-  if (!mediaId && !['/api/state', '/api/entry', '/api/roster'].includes(url.pathname)) return fail('页面不存在。', 404);
+  if (!mediaId && !['/api/state', '/api/entry', '/api/roster', '/api/trash'].includes(url.pathname)) return fail('页面不存在。', 404);
   if (request.method === 'OPTIONS') {
     if (!trustedOrigin) return fail('来源无效。', 403);
     return new Response(null, { status: 204, headers: {
@@ -216,6 +269,7 @@ async function handleApi(request, env, url, trustedOrigin) {
   try { data = JSON.parse(body); }
   catch { return fail('提交格式无效。', 400); }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return fail('提交格式无效。', 400);
+  if (url.pathname === '/api/trash') return updateTrash(env.DB, data);
   return url.pathname === '/api/roster' ? saveRoster(env.DB, data, team) : saveEntry(env.DB, data, team, env.BUCKET);
 }
 

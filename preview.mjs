@@ -12,11 +12,23 @@ const staticFiles = {
   '/weekly-guideline.md': ['weekly-guideline.md', 'text/plain'], '/style.css': ['style.css', 'text/css']
 };
 const DB = {
+  batch(statements) {
+    db.exec('BEGIN');
+    try {
+      const results = statements.map((statement) => statement.run());
+      db.exec('COMMIT');
+      return results;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  },
   prepare(sql) {
     const statement = db.prepare(sql);
     function query(args) {
       return {
         all: () => ({ results: statement.all(...args) }),
+        first: () => statement.get(...args) ?? null,
         run: () => ({ meta: { changes: statement.run(...args).changes } })
       };
     }

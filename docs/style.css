@@ -160,3 +160,6 @@ dialog::backdrop { background: #1e1b167a; }
 .report-editor .report-media { width: fit-content; max-width: 100%; }
 .report-editor .report-media img, .report-editor .report-media video { max-height: 250px; }
 .media-remove { margin-inline-start: 8px; padding: 1px 4px; background: transparent; border: 0; color: var(--accent); text-decoration: underline; }
+
+.report-delete { color: #9a3527; }
+.report-delete:hover { background: #faede8; border-color: #e7b7a9; }
