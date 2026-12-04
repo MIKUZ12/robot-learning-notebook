@@ -1,0 +1,13 @@
+{
+  "name": "robot-learning-notebook",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "npm run build && node preview.mjs"
+  }
+}
