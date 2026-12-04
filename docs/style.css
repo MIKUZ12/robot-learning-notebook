@@ -147,6 +147,13 @@ dialog::backdrop { background: #1e1b167a; }
 
 .form-tools { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .form-tools .text-link { font-size: .86rem; margin-right: 5px; }
-.report-image { margin: 9px 0; white-space: normal; }
-.report-image img { display: block; max-width: 100%; max-height: 480px; object-fit: contain; }
-.report-image figcaption { margin-top: 3px; font-size: .87rem; color: var(--muted); }
+.report-media { margin: 9px 0; white-space: normal; }
+.report-media img, .report-media video { display: block; max-width: 100%; max-height: 480px; object-fit: contain; }
+.report-media figcaption { margin-top: 3px; font-size: .87rem; color: var(--muted); }
+
+.body-editor-toolbar { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.media-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.media-actions .secondary { min-height: 28px; padding: 3px 7px; font-size: .82rem; }
+.media-preview { border: 1px solid var(--line); padding: 8px; background: var(--paper); max-height: 335px; overflow: auto; }
+.media-preview .report-media img, .media-preview .report-media video { max-height: 200px; }
+.media-remove { margin-inline-start: 8px; padding: 1px 4px; background: transparent; border: 0; color: var(--accent); text-decoration: underline; }

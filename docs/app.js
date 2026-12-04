@@ -1,4 +1,4 @@
-import { attachmentId, httpsUrl, markdownLinks, parseWeeklyMarkdown } from './weekly-format.js';
+import { httpsUrl, markdownLinks, markdownMedia, parseWeeklyMarkdown } from './weekly-format.js';
 
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
@@ -9,9 +9,15 @@ const formMessage = document.querySelector('#form-message');
 const weekPicker = document.querySelector('#week-picker');
 const write = document.querySelector('#write');
 const markdownFile = document.querySelector('#markdown-file');
-const imageFiles = document.querySelector('#image-files');
-const renderedImages = new Set();
-const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const mediaFiles = document.querySelector('#media-files');
+const mediaObjectUrls = new Map();
+const mediaFields = new WeakSet();
+const mediaTypes = {
+  image: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+  video: ['video/mp4', 'video/webm']
+};
+let mediaPickerTarget;
+let demoDatabase;
 const personPicker = document.querySelector('#person-picker');
 const keyStorage = 'robot-notebook-team-key';
 const personStorage = 'robot-notebook-team-member';
@@ -185,21 +191,30 @@ function scoreTag(entry) {
   return '<span class="pill">' + (entry?.total ? entry.done + '/' + entry.total + ' · ' + percent(entry.done, entry.total) : entry ? '待评分' : '未填写') + '</span>';
 }
 
-function renderMarkdown(text) {
+function renderMarkdown(text, preview = false) {
   let output = '';
   let cursor = 0;
   for (const match of markdownLinks(text)) {
-    const [whole, image, label, value] = match;
-    const url = httpsUrl(value);
-    const id = image ? attachmentId(value) : null;
+    const [whole, embedded, label, value] = match;
+    const media = embedded ? markdownMedia(value) : null;
+    const link = embedded ? null : httpsUrl(value);
     output += h(text.slice(cursor, match.index));
-    if (image && (url || id)) {
-      output += '<figure class="report-image"><img loading="lazy" referrerpolicy="no-referrer" alt="' + h(label) + '"' +
-        (id ? ' data-image-id="' + id + '" hidden' : ' src="' + h(url) + '"') + '>' +
-        (id ? '<span class="hint" data-image-status>加载图片中…</span>' : '') +
-        (label ? '<figcaption>' + h(label) + '</figcaption>' : '') + '</figure>';
-    } else if (!image && url) {
-      output += '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + h(url) + '">' + h(label) + '</a>';
+    if (media) {
+      const attrs = media.id ? ' data-media-id="' + media.id + '" hidden' : ' src="' + h(media.url) + '"';
+      const player = media.kind === 'video'
+        ? '<video controls playsinline preload="none" aria-label="' + h(label || '周报视频') + '"' + attrs + '></video>'
+        : '<img loading="lazy" referrerpolicy="no-referrer" alt="' + h(label) + '"' + attrs + '>';
+      const pending = media.id
+        ? (media.kind === 'video'
+          ? '<button class="secondary" type="button" data-play-video>加载视频</button>'
+          : '<span class="hint" data-media-status>加载图片中…</span>')
+        : '';
+      const remove = preview ? '<button class="media-remove" type="button" data-remove-media="' + match.index +
+        '" data-length="' + whole.length + '" aria-label="移除' + h(label || '附件') + '">移除</button>' : '';
+      output += '<figure class="report-media">' + player + pending +
+        ((label || remove) ? '<figcaption>' + h(label) + remove + '</figcaption>' : '') + '</figure>';
+    } else if (link) {
+      output += '<a class="text-link" target="_blank" rel="noopener noreferrer" href="' + h(link) + '">' + h(label) + '</a>';
     } else {
       output += h(whole);
     }
@@ -208,22 +223,60 @@ function renderMarkdown(text) {
   return output + h(text.slice(cursor));
 }
 
-async function showImage(image) {
-  const status = image.parentElement.querySelector('[data-image-status]');
+function clearMedia(container) {
+  for (const [node, url] of mediaObjectUrls) {
+    if (container.contains(node) || !node.isConnected) {
+      URL.revokeObjectURL(url);
+      mediaObjectUrls.delete(node);
+    }
+  }
+}
+
+async function demoMedia(id, file) {
+  demoDatabase ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open('robot-notebook-demo-media', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('files');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const database = await demoDatabase;
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction('files', file ? 'readwrite' : 'readonly');
+    const files = transaction.objectStore('files');
+    const request = file ? files.put(file, id) : files.get(id);
+    transaction.oncomplete = () => resolve(request.result);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+async function showMedia(node, pendingFiles, play) {
+  const status = node.parentElement.querySelector('[data-media-status], [data-play-video]');
+  const video = node.tagName === 'VIDEO';
+  const id = node.dataset.mediaId;
+  if (play) {
+    status.disabled = true;
+    status.textContent = '正在加载视频…';
+  }
   try {
-    if (!workspaceKey) throw new Error('没有团队链接');
-    const response = await fetch(apiOrigin + '/api/image/' + image.dataset.imageId, {
-      headers: { 'X-Workspace-Key': workspaceKey }, credentials: 'omit'
-    });
-    if (!response.ok) throw new Error('图片不可用');
-    const blob = await response.blob();
-    if (!image.isConnected || !imageTypes.has(blob.type)) return;
-    image.src = URL.createObjectURL(blob);
-    renderedImages.add(image.src);
-    image.hidden = false;
+    let file = pendingFiles?.get(id);
+    if (!file && demo) file = await demoMedia(id);
+    if (!file && workspaceKey) {
+      const response = await fetch(apiOrigin + '/api/media/' + id, {
+        headers: { 'X-Workspace-Key': workspaceKey }, credentials: 'omit'
+      });
+      if (response.ok) file = await response.blob();
+    }
+    if (!file || !mediaTypes[video ? 'video' : 'image'].includes(file.type)) throw new Error('附件不可用');
+    if (!node.isConnected) return;
+    const url = URL.createObjectURL(file);
+    mediaObjectUrls.set(node, url);
+    node.src = url;
+    node.hidden = false;
     status.remove();
+    if (play) await node.play().catch(() => {});
   } catch {
-    status.textContent = '图片暂时无法加载。';
+    status.textContent = video ? '视频加载失败，点击重试' : '图片暂时无法加载。';
+    if (play) status.disabled = false;
   }
 }
 
@@ -319,10 +372,9 @@ function render() {
   else if (view === 'scores') { content = scores(); label = '评分汇总'; }
   else if (view === 'manage') { content = manage(); label = '管理'; }
   else { view = 'matrix'; content = matrix(); label = '项目进展'; }
-  for (const url of renderedImages) URL.revokeObjectURL(url);
-  renderedImages.clear();
+  clearMedia(main);
   main.innerHTML = content;
-  main.querySelectorAll('[data-image-id]').forEach(showImage);
+  main.querySelectorAll('img[data-media-id]').forEach((image) => showMedia(image));
   document.querySelector('#mode-label').textContent = demo ? '示例数据' : '团队周报';
   document.title = label + ' · 机器人学习研究站';
   write.hidden = view === 'manage';
@@ -334,7 +386,14 @@ function render() {
 }
 
 function textarea(name, label, value, required = '') {
-  return '<label>' + label + '<textarea name="' + name + '" rows="2" maxlength="5000" ' + required + '>' + h(value ?? '') + '</textarea></label>';
+  const id = 'body-' + name;
+  return '<div class="body-editor" data-body-field="' + name + '"><div class="body-editor-toolbar">' +
+    '<label for="' + id + '">' + label + '</label><div class="media-actions">' +
+    '<button type="button" class="secondary" data-insert-media="image">插入图片</button>' +
+    '<button type="button" class="secondary" data-insert-media="video">插入视频</button>' +
+    '<button type="button" class="secondary" data-preview-media aria-expanded="false" aria-controls="' + id + '-preview">预览</button></div></div>' +
+    '<textarea id="' + id + '" name="' + name + '" rows="3" maxlength="5000" ' + required + '>' + h(value ?? '') + '</textarea>' +
+    '<div id="' + id + '-preview" class="body-text media-preview" hidden></div></div>';
 }
 
 function options(items, selected, label) {
@@ -385,6 +444,7 @@ function entryFields(memberId, projectId) {
   const tasks = entry?.tasks?.length ? entry.tasks : [{}];
   Object.assign(editing, { memberId, projectId, revision: entry?.revision ?? 0, dirty: false });
   document.querySelector('#dialog-title').textContent = entry ? '编辑周报' : '添加周报';
+  clearMedia(fields);
   fields.innerHTML = '<div class="form-tools"><p class="form-week">' + format.formatRange(dateAt(editing.week), offset(dateAt(editing.week), 6)) + '</p>' +
     '<div><a class="text-link" href="./weekly-guideline.md" download>格式指南</a> ' +
     '<button type="button" class="secondary" data-import-markdown>导入 Markdown</button></div></div>' +
@@ -394,10 +454,11 @@ function entryFields(memberId, projectId) {
     '<button class="secondary" type="button" data-add-task>＋ 添加任务</button></div>' +
     '<div class="task-list">' + tasks.map(taskRow).join('') + '</div><small id="live-score" aria-live="polite"></small></section>' +
     textarea('progress', '本周进展', entry?.progress, 'required') +
-    (demo ? '' : '<div><button class="secondary" type="button" data-add-image>＋ 添加图片</button></div>') + textarea('blockers', '问题与风险（选填）', entry?.blockers) +
+    textarea('blockers', '问题与风险（选填）', entry?.blockers) +
     textarea('nextSteps', '下周计划（选填）', entry?.next_steps) +
     (demo ? '<p class="demo-hint">示例周报仅保存在当前标签页。</p>' : '');
   refreshTaskControls();
+  revealExistingMedia();
 }
 
 function openEntry(projectId = '', memberId = state?.memberId ?? '') {
@@ -409,7 +470,7 @@ function openEntry(projectId = '', memberId = state?.memberId ?? '') {
     location.hash = 'manage';
     return;
   }
-  editing = { week, type: 'entry', images: new Map() };
+  editing = { week, type: 'entry', media: new Map() };
   formMessage.textContent = '';
   form.querySelector('[type="submit"]').disabled = false;
   entryFields(members.some((item) => item.id === memberId) ? memberId : '',
@@ -440,11 +501,12 @@ async function importMarkdown(file) {
     syncUrl();
     render();
     editing.week = week;
-    editing.images.clear();
+    editing.media.clear();
     entryFields(members[0].id, projects[0].id);
     for (const name of ['progress', 'blockers', 'nextSteps']) form.elements[name].value = parsed[name];
     fields.querySelector('.task-list').innerHTML = parsed.tasks.map(taskRow).join('');
     refreshTaskControls();
+    revealExistingMedia();
     editing.dirty = true;
     formMessage.textContent = '已导入，请核对后保存。';
   } catch (error) {
@@ -452,51 +514,88 @@ async function importMarkdown(file) {
   }
 }
 
-function imageReferences(text) {
-  return [...new Set(Array.from(markdownLinks(text), ([, image, , url]) => image ? attachmentId(url) : null).filter(Boolean))];
-}
-
-async function addImages(files) {
-  const draft = editing;
-  try {
-    const input = form.elements.progress;
-    const refs = imageReferences(input.value + '\n' + form.elements.blockers.value + '\n' + form.elements.nextSteps.value);
-    if (refs.length + files.length > 6) throw new Error('每篇周报最多上传 6 张图片。');
-    const additions = [];
-    for (const file of files) {
-      if (!imageTypes.has(file.type) || !file.size || file.size > 3 * 1024 * 1024) {
-        throw new Error('请选择不超过 3 MB 的 PNG、JPEG 或 WebP 图片。');
-      }
-      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
-      const id = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
-      const caption = file.name.replace(/\.[^.]+$/, '').replace(/[\[\]\r\n]/g, '').slice(0, 160);
-      additions.push({ id, file, markdown: '![' + caption + '](attachment:' + id + ')' });
+function revealExistingMedia() {
+  for (const field of fields.querySelectorAll('.body-editor')) {
+    const text = field.querySelector('textarea').value;
+    if (Array.from(markdownLinks(text)).some(([, embedded, , value]) => embedded && markdownMedia(value))) {
+      previewField(field);
     }
-    if (!editor.open || editing !== draft || !input.isConnected) return;
-    const value = [input.value.trimEnd(), ...additions.map((item) => item.markdown)].filter(Boolean).join('\n\n');
-    if (value.length > 5000) throw new Error('本周进展与图片引用合计最多 5000 字。');
-    for (const item of additions) editing.images.set(item.id, item.file);
-    input.value = value;
-    editing.dirty = true;
-    formMessage.textContent = '已添加图片，保存后会显示在周报中。';
-    input.focus();
-  } catch (error) {
-    if (editor.open && editing === draft) formMessage.textContent = error.message;
   }
 }
 
-async function uploadPendingImages(text) {
-  const ids = imageReferences(text);
-  for (const id of ids) {
-    const file = editing.images.get(id);
-    if (!file) continue;
-    const response = await fetch(apiOrigin + '/api/image/' + id, {
+function previewField(field, open = true) {
+  const preview = field.querySelector('.media-preview');
+  const input = field.querySelector('textarea');
+  const button = field.querySelector('[data-preview-media]');
+  clearMedia(preview);
+  button.setAttribute('aria-expanded', String(open));
+  button.textContent = open ? '编辑正文' : '预览';
+  preview.hidden = !open;
+  input.hidden = open && Boolean(input.value.trim());
+  preview.innerHTML = open ? (renderMarkdown(input.value, true) || '<span class="hint">暂无内容</span>') : '';
+  preview.querySelectorAll('img[data-media-id]').forEach((image) => showMedia(image, editing.media));
+}
+
+async function addMedia(files, input, position, kind) {
+  if (!input?.isConnected || !files.length) return;
+  const submit = form.querySelector('[type="submit"]');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  const draft = editing;
+  const original = input.value;
+  try {
+    const entries = [];
+    for (const file of files) {
+      const actualKind = file.type.startsWith('video/') ? 'video' : 'image';
+      if ((kind && kind !== actualKind) || !mediaTypes[actualKind].includes(file.type)) {
+        throw new Error('图片支持 PNG、JPEG、WebP、GIF，视频支持 MP4、WebM。');
+      }
+      const limit = actualKind === 'video' ? 25 : 10;
+      if (!file.size || file.size > limit * 1024 * 1024) throw new Error('单个文件最多 ' + limit + ' MB。');
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+      const id = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const label = file.name.replace(/\.[^.]+$/, '').replace(/[\[\]\r\n]/g, '').slice(0, 160);
+      const prefix = actualKind === 'video' ? 'video:' : '';
+      entries.push({ id, file, tag: '![' + label + '](' + prefix + 'attachment:' + id + ')' });
+    }
+    if (editing !== draft || !input.isConnected) return;
+    const index = input.value === original ? position : input.selectionEnd;
+    const before = input.value.slice(0, index);
+    const after = input.value.slice(index);
+    const prefix = before && !before.endsWith('\n\n') ? (before.endsWith('\n') ? '\n' : '\n\n') : '';
+    const suffix = after && !after.startsWith('\n\n') ? (after.startsWith('\n') ? '\n' : '\n\n') : '';
+    const insert = prefix + entries.map((item) => item.tag).join('\n\n') + suffix;
+    if (input.value.length + insert.length > input.maxLength) throw new Error('该栏正文与附件引用合计最多 5000 字。');
+    for (const item of entries) draft.media.set(item.id, item.file);
+    input.setRangeText(insert, index, index, 'end');
+    draft.dirty = true;
+    formMessage.textContent = '';
+    const field = input.closest('.body-editor');
+    previewField(field);
+    field.querySelector('[data-preview-media]').focus();
+  } catch (error) {
+    if (editor.open && editing === draft) formMessage.textContent = error.message;
+  } finally {
+    if (editing === draft) submit.disabled = false;
+  }
+}
+
+async function persistMedia(text) {
+  const ids = new Set(Array.from(markdownLinks(text), ([, embedded, , value]) => embedded ? markdownMedia(value)?.id : null));
+  const pending = [...editing.media].filter(([id]) => ids.has(id));
+  for (const [index, [id, file]] of pending.entries()) {
+    if (demo) {
+      await demoMedia(id, file);
+      continue;
+    }
+    formMessage.textContent = '正在上传附件 ' + (index + 1) + ' / ' + pending.length + '…';
+    const response = await fetch(apiOrigin + '/api/media/' + id, {
       method: 'POST', body: file, credentials: 'omit',
       headers: { 'X-Workspace-Key': workspaceKey, 'Content-Type': file.type }
     });
     if (!response.ok) {
       const result = await response.json().catch(() => ({}));
-      throw new Error(result.message || '图片上传失败，请重试。');
+      throw new Error(result.message || '附件上传失败，请重试。');
     }
   }
 }
@@ -575,7 +674,32 @@ document.addEventListener('click', (event) => {
   if ('edit' in button.dataset) openEntry(button.dataset.edit, button.dataset.memberId);
   if ('importMarkdown' in button.dataset &&
       (!editing.dirty || window.confirm('导入会替换表单里未保存的内容。继续导入吗？'))) markdownFile.click();
-  if ('addImage' in button.dataset) imageFiles.click();
+  if (button.dataset.insertMedia) {
+    const input = button.closest('.body-editor').querySelector('textarea');
+    const kind = button.dataset.insertMedia;
+    mediaPickerTarget = { input, kind, position: mediaFields.has(input) ? input.selectionEnd : input.value.length };
+    mediaFiles.accept = mediaTypes[kind].join(',');
+    mediaFiles.click();
+  }
+  if ('previewMedia' in button.dataset) {
+    const field = button.closest('.body-editor');
+    const open = button.getAttribute('aria-expanded') !== 'true';
+    previewField(field, open);
+    if (!open) field.querySelector('textarea').focus();
+  }
+  if ('playVideo' in button.dataset) {
+    const video = button.parentElement.querySelector('video');
+    showMedia(video, fields.contains(video) ? editing.media : undefined, true);
+  }
+  if ('removeMedia' in button.dataset) {
+    const field = button.closest('.body-editor');
+    const input = field.querySelector('textarea');
+    const start = Number(button.dataset.removeMedia);
+    input.setRangeText('', start, start + Number(button.dataset.length), 'end');
+    editing.dirty = true;
+    previewField(field);
+    (input.hidden ? field.querySelector('[data-preview-media]') : input).focus();
+  }
   if ('editRoster' in button.dataset) openRosterEditor(button.dataset.kind, button.dataset.id);
   if ('toggleRoster' in button.dataset) toggleRoster(button);
   if ('addTask' in button.dataset) {
@@ -602,10 +726,23 @@ markdownFile.addEventListener('change', () => {
   markdownFile.value = '';
   if (file && editor.open) importMarkdown(file);
 });
-imageFiles.addEventListener('change', () => {
-  const files = [...imageFiles.files];
-  imageFiles.value = '';
-  if (files.length && editor.open) addImages(files);
+mediaFiles.addEventListener('change', () => {
+  const files = [...mediaFiles.files];
+  const target = mediaPickerTarget;
+  mediaFiles.value = '';
+  mediaPickerTarget = null;
+  if (target && editor.open) addMedia(files, target.input, target.position, target.kind);
+});
+fields.addEventListener('focusin', (event) => {
+  if (event.target.matches('.body-editor textarea')) mediaFields.add(event.target);
+});
+fields.addEventListener('paste', (event) => {
+  const input = event.target;
+  if (!input.matches('.body-editor textarea')) return;
+  const files = [...event.clipboardData.files];
+  if (!files.length) return;
+  event.preventDefault();
+  addMedia(files, input, input.selectionEnd);
 });
 personPicker.addEventListener('change', () => {
   if (!state) return;
@@ -654,8 +791,11 @@ fields.addEventListener('input', (event) => {
   if (event.target.tagName !== 'SELECT') {
     editing.dirty = true;
     updateLiveScore();
+    const field = event.target.closest('.body-editor');
+    if (field && !field.querySelector('.media-preview').hidden) previewField(field);
   }
 });
+editor.addEventListener('close', () => clearMedia(fields));
 editor.addEventListener('cancel', (event) => {
   if (form.querySelector('[type="submit"]').disabled) event.preventDefault();
 });
@@ -688,8 +828,10 @@ form.addEventListener('submit', async (event) => {
     return;
   }
   button.disabled = true;
+  fields.inert = true;
   formMessage.textContent = '';
   try {
+    await persistMedia([progress, blockers, nextSteps].join('\n'));
     if (demo) {
       const saved = {
         member_id: memberId, project_id: projectId, tasks, progress, blockers, next_steps: nextSteps,
@@ -698,7 +840,6 @@ form.addEventListener('submit', async (event) => {
       const others = records().filter((entry) => entry.member_id !== memberId || entry.project_id !== projectId);
       sessionStorage.setItem('robot-notebook-demo:' + reportWeek, JSON.stringify([...others, saved]));
     } else {
-      await uploadPendingImages([progress, blockers, nextSteps].join('\n'));
       await api('/api/entry', { week: reportWeek, memberId, projectId, revision, tasks, progress, blockers, nextSteps });
     }
     sessionStorage.setItem(personStorage, memberId);
@@ -709,6 +850,7 @@ form.addEventListener('submit', async (event) => {
     formMessage.textContent = error.message;
   } finally {
     button.disabled = false;
+    fields.inert = false;
   }
 });
 load();

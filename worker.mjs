@@ -86,11 +86,17 @@ async function saveEntry(db, data, team, bucket) {
   const member = members.find((person) => person.id === memberId && person.active);
   const project = projects.find((item) => item.id === projectId && item.active);
   if (!member || !project) return fail('请选择仍在使用的成员和项目。', 400);
-  const imageIds = new Set([progress, blockers, nextSteps].flatMap((field) =>
-    Array.from(field.matchAll(/!\[[^\]\n]*\]\(attachment:([0-9a-f]{64})\)/g), (match) => match[1])));
-  if (imageIds.size > 6) return fail('每篇周报最多上传 6 张图片。', 400);
-  if (imageIds.size && (!bucket || (await Promise.all([...imageIds].map((id) => bucket.head('weekly/' + id)))).some((item) => !item))) {
-    return fail('有图片尚未上传成功，请重新添加该图片。', 400);
+  const media = new Map([progress, blockers, nextSteps].flatMap((field) =>
+    Array.from(field.matchAll(/!\[[^\]\n]{0,300}\]\((video:)?attachment:([0-9a-f]{64})\)/g),
+      (match) => [match[2], match[1] ? 'video/' : 'image/'])));
+  const references = [...media];
+  for (let index = 0; index < references.length; index += 4) {
+    if (!bucket) return fail('附件存储暂时不可用。', 503);
+    const available = await Promise.all(references.slice(index, index + 4).map(async ([id, type]) => {
+      const stored = await bucket.head('weekly/' + id);
+      return stored?.httpMetadata?.contentType?.startsWith(type);
+    }));
+    if (available.some((item) => !item)) return fail('有附件尚未上传或格式不匹配，请重新添加。', 400);
   }
   const fields = [progress.trim(), blockers.trim(), nextSteps.trim(), done, total, JSON.stringify(normalizedTasks)];
   if (revision === 0) {
@@ -112,40 +118,36 @@ async function saveEntry(db, data, team, bucket) {
     : fail('这条进展已在另一处更新。请保留当前内容，刷新页面后再编辑。', 409);
 }
 
-const maxImageBytes = 3 * 1024 * 1024;
-const imageTypes = {
+const mediaTypes = {
   'image/png': (bytes) => [137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte),
   'image/jpeg': (bytes) => bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255,
-  'image/webp': (bytes) => String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF'
-    && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP'
+  'image/webp': (bytes) => ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 12) === 'WEBP',
+  'image/gif': (bytes) => ['GIF87a', 'GIF89a'].includes(ascii(bytes, 0, 6)),
+  'video/mp4': (bytes) => ascii(bytes, 4, 8) === 'ftyp',
+  'video/webm': (bytes) => [26, 69, 223, 163].every((byte, index) => bytes[index] === byte)
 };
 
-async function handleImage(request, bucket, id, trustedOrigin) {
-  if (!bucket) return fail('图片存储暂时不可用。', 503);
-  if (request.method === 'GET') {
-    const image = await bucket.get('weekly/' + id);
-    if (!image) return fail('图片不存在。', 404);
-    return new Response(image.body, { headers: {
-      'Content-Type': image.httpMetadata.contentType,
-      'Cache-Control': 'private, no-store',
-      'X-Content-Type-Options': 'nosniff'
-    } });
+function ascii(bytes, start, end) {
+  return String.fromCharCode(...bytes.subarray(start, end));
+}
+
+async function readMedia(request, maxBytes) {
+  const advertised = request.headers.get('content-length');
+  if (advertised !== null) {
+    if (Number(advertised) > maxBytes) return null;
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    return bytes.byteLength <= maxBytes ? bytes : null;
   }
-  if (request.method !== 'POST' || !trustedOrigin) return fail('请从周报页面提交图片。', 403);
-  const type = request.headers.get('content-type');
-  if (!Object.hasOwn(imageTypes, type)) return fail('图片须为 PNG、JPEG 或 WebP。', 415);
-  if (Number(request.headers.get('content-length')) > maxImageBytes) return fail('单张图片最多 3 MB。', 413);
-  const reader = request.body?.getReader();
-  if (!reader) return fail('请提供图片文件。', 400);
+  const reader = request.body.getReader();
   const chunks = [];
   let length = 0;
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
     length += value.byteLength;
-    if (length > maxImageBytes) {
+    if (length > maxBytes) {
       await reader.cancel();
-      return fail('单张图片最多 3 MB。', 413);
+      return null;
     }
     chunks.push(value);
   }
@@ -155,16 +157,37 @@ async function handleImage(request, bucket, id, trustedOrigin) {
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  if (!imageTypes[type](bytes)) return fail('图片文件与所选格式不符。', 415);
+  return bytes;
+}
+
+async function handleMedia(request, bucket, id, trustedOrigin) {
+  if (!bucket) return fail('附件存储暂时不可用。', 503);
+  if (request.method === 'GET') {
+    const stored = await bucket.get('weekly/' + id);
+    if (!stored) return fail('附件不存在。', 404);
+    return new Response(stored.body, { headers: {
+      'Content-Type': stored.httpMetadata.contentType,
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff'
+    } });
+  }
+  if (request.method !== 'POST' || !trustedOrigin) return fail('请从周报页面上传附件。', 403);
+  if (!request.body) return fail('请选择要上传的文件。', 400);
+  const type = request.headers.get('content-type');
+  if (!Object.hasOwn(mediaTypes, type)) return fail('图片支持 PNG、JPEG、WebP、GIF，视频支持 MP4、WebM。', 415);
+  const size = type.startsWith('video/') ? 25 : 10;
+  const bytes = await readMedia(request, size * 1024 * 1024);
+  if (!bytes) return fail('单个文件最多 ' + size + ' MB。', 413);
+  if (!mediaTypes[type](bytes)) return fail('文件内容与所选格式不符。', 415);
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  if (Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('') !== id) return fail('图片标识无效。', 400);
+  if (Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('') !== id) return fail('附件标识无效。', 400);
   await bucket.put('weekly/' + id, bytes, { httpMetadata: { contentType: type } });
   return json({ id });
 }
 
 async function handleApi(request, env, url, trustedOrigin) {
-  const imageId = url.pathname.match(/^\/api\/image\/([0-9a-f]{64})$/)?.[1];
-  if (!imageId && !['/api/state', '/api/entry', '/api/roster'].includes(url.pathname)) return fail('页面不存在。', 404);
+  const mediaId = url.pathname.match(/^\/api\/(?:image|media)\/([0-9a-f]{64})$/)?.[1];
+  if (!mediaId && !['/api/state', '/api/entry', '/api/roster'].includes(url.pathname)) return fail('页面不存在。', 404);
   if (request.method === 'OPTIONS') {
     if (!trustedOrigin) return fail('来源无效。', 403);
     return new Response(null, { status: 204, headers: {
@@ -176,7 +199,7 @@ async function handleApi(request, env, url, trustedOrigin) {
   if (!env.MATRIX_ACCESS_KEY || request.headers.get('x-workspace-key') !== env.MATRIX_ACCESS_KEY) {
     return fail('请使用团队填写链接打开正式周报。', 401);
   }
-  if (imageId) return handleImage(request, env.BUCKET, imageId, trustedOrigin);
+  if (mediaId) return handleMedia(request, env.BUCKET, mediaId, trustedOrigin);
   if (!env.DB || !env.MATRIX_TEAM) return fail('共享周报暂时不可用。', 503);
   const team = JSON.parse(env.MATRIX_TEAM);
   if (url.pathname === '/api/state' && request.method === 'GET') {

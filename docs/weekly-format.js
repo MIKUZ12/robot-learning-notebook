@@ -21,6 +21,15 @@ export function markdownLinks(value) {
   return value.matchAll(/(!?)\[([^\]\n]{0,300})\]\(([^)\s]+)\)/g);
 }
 
+export function markdownMedia(value) {
+  const markedVideo = value.startsWith('video:');
+  const target = markedVideo ? value.slice(6) : value;
+  const id = attachmentId(target);
+  const url = httpsUrl(target);
+  const video = markedVideo || Boolean(url && /\.(mp4|webm)$/i.test(new URL(url).pathname));
+  return id || url ? { kind: video ? 'video' : 'image', id, url } : null;
+}
+
 export function parseWeeklyMarkdown(source) {
   if (source.length > 25000) throw new Error('Markdown 文件过长，请按指南缩短内容。');
   const lines = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim().split('\n');
@@ -72,7 +81,7 @@ export function parseWeeklyMarkdown(source) {
     report[name] = (content.get(name) ?? []).join('\n').trim();
     if (report[name].length > 5000) throw new Error('每个正文栏目最多 5000 字。');
     for (const [, image, , url] of markdownLinks(report[name])) {
-      if (image && !httpsUrl(url)) throw new Error('Markdown 图片请用 HTTPS 地址。本地图片可在导入后添加。');
+      if (image && !markdownMedia(url)?.url) throw new Error('Markdown 图片或视频请用 HTTPS 地址。本地文件可在导入后插入。');
     }
   }
   if (!report.progress) throw new Error('请填写「## 本周进展」。');
