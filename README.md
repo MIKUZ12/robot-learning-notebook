@@ -1,6 +1,6 @@
 # manifold-sz
 
-[在线网站](https://mikuz12.github.io/robot-learning-notebook/)
+[在线网站](https://manifold-sz.vercel.app/)
 
 用项目 × 成员矩阵查看机器人学习团队的周报。普通网址可以试填示例，示例只保存在当前标签页。团队成员从共享填写链接进入，选择姓名就能写周报，无需账号。点「添加周报」，选择成员和项目，填写当前周的任务清单、本周进展，以及选填的问题和下周计划。逐项勾选完成状态。服务器根据清单计算当周评分，汇总采用总完成任务数 ÷ 总计划任务数。
 
@@ -12,9 +12,9 @@
 
 ## 部署
 
-- GitHub Pages 从 `main` 分支的 `docs/` 目录发布网页。
+- Vercel 连接 GitHub 的 `main` 分支，按 `vercel.json` 发布 `docs/`。
 - Worker 只提供周报接口，正式数据保存在共享 D1 数据库。部署后端时绑定 D1 数据库 `DB` 和 R2 图片桶 `BUCKET`，应用 `drizzle/` 里的数据库迁移，并设置私有环境变量 `MATRIX_ACCESS_KEY` 和 `MATRIX_TEAM`。前者是 64 位十六进制随机字符串，后者包含 `projects` 和 `members` 两个数组。发布者用网站地址附加 `#team=<key>` 生成团队填写链接。只将此链接转发给需要查看和填写正式周报的成员。
-- Worker 的 GitHub Pages 允许来源和前端的 API 地址分别位于 `worker.mjs` 和 `docs/app.js`。
+- Worker 通过 `MATRIX_FRONTEND_ORIGIN` 允许 Vercel 的正式域名。前端 API 地址位于 `docs/app.js`。
 
 ## 本地预览
 
