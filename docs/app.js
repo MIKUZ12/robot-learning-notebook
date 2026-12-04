@@ -3,6 +3,7 @@ import { httpsUrl, markdownLinks, markdownMedia, parseWeeklyMarkdown } from './w
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
 const topbar = document.querySelector('.topbar');
+const backToMatrix = document.querySelector('#back-to-matrix');
 const editor = document.querySelector('#editor');
 const form = document.querySelector('#editor-form');
 const fields = document.querySelector('#form-fields');
@@ -21,7 +22,6 @@ const mediaTypes = {
   video: ['video/mp4', 'video/webm']
 };
 let mediaPickerTarget;
-let demoDatabase;
 const personPicker = document.querySelector('#person-picker');
 const keyStorage = 'robot-notebook-team-key';
 const personStorage = 'robot-notebook-team-member';
@@ -30,7 +30,7 @@ if (linkKey) {
   sessionStorage.setItem(keyStorage, linkKey);
   history.replaceState(null, '', location.pathname + location.search + '#matrix');
 }
-let workspaceKey = sessionStorage.getItem(keyStorage);
+const workspaceKey = sessionStorage.getItem(keyStorage);
 const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
 const apiOrigin = isLocal ? '' : 'https://robot-learning-notebook.speedyclover64.chatgpt.site';
 const urlParams = new URLSearchParams(location.search);
@@ -44,7 +44,6 @@ function monday(date) { return offset(date, -((date.getUTCDay() + 6) % 7)); }
 const currentWeek = iso(monday(dateAt(dateParts.format(new Date()))));
 const initialWeek = urlParams.get('week');
 let week = /^\d{4}-\d{2}-\d{2}$/.test(initialWeek ?? '') && !isNaN(dateAt(initialWeek)) ? iso(monday(dateAt(initialWeek))) : currentWeek;
-let demo = !workspaceKey;
 let state;
 let requestNumber = 0;
 let editing;
@@ -63,27 +62,6 @@ const current = (active) => active ? ' aria-current="page"' : '';
 const percent = (done, total) => total ? (Math.round(1000 * done / total) / 10) + '%' : '—';
 const tally = (records) => records.reduce((sum, item) => item.total === null ? sum : { done: sum.done + item.done, total: sum.total + item.total, rated: sum.rated + 1 }, { done: 0, total: 0, rated: 0 });
 const find = (memberId, projectId) => records().find((entry) => entry.member_id === memberId && entry.project_id === projectId);
-const exampleMembers = [
-  { id: 'sample-a', name: '成员 A' }, { id: 'sample-b', name: '成员 B' },
-  { id: 'sample-c', name: '成员 C' }, { id: 'sample-d', name: '成员 D' },
-  { id: 'sample-e', name: '成员 E' }
-];
-const exampleProjects = [
-  { id: 'star', name: '机器人操作', description: '任务验证与样机测试' },
-  { id: 'ppmt', name: '数据采集', description: '流程验证与样本筛选' },
-  { id: 'tcl', name: '仿真评估', description: '仿真复现与结果分析' },
-  { id: 'research', name: '预研课题', description: '实验方案与早期验证' },
-  { id: 'infrastructure', name: '基础建设', description: '设备、环境和工具维护' }
-];
-const example = [
-  ['sample-a','research','完成第一轮模型训练，已导出推理结果。',3,4],
-  ['sample-b','infrastructure','完成两项场地准备工作，正在核对设备清单。',2,4],
-  ['sample-c','star','完成遥操流程核对，等待样机验收。',0,1],
-  ['sample-c','ppmt','验证采集流程，完成一批样本的筛选。',3,4],
-  ['sample-d','tcl','完成第一轮复现，记录了待验证的问题。',3,4],
-  ['sample-d','research','整理预研场景及下一轮评估设置。',1,2],
-  ['sample-e','research','完成两组对比实验，待补充跨场景结果。',2,3]
-].map(([member_id, project_id, progress, done, total]) => ({ member_id, project_id, progress, done, total, blockers: '', next_steps: '', revision: 0 }));
 function records() { return state.entries; }
 const rosterLabels = { members: '成员', projects: '项目' };
 
@@ -94,21 +72,9 @@ function visibleItems(kind) {
   return state[kind].filter((item) => item.active !== false || records().some((entry) => entry[id] === item.id));
 }
 
-function demoRoster(kind, defaults) {
-  return JSON.parse(sessionStorage.getItem('robot-notebook-demo:' + kind) || 'null') ?? defaults;
-}
-
-function demoEntries(selectedWeek = week) {
-  const stored = sessionStorage.getItem('robot-notebook-demo:' + selectedWeek);
-  return stored === null ? (selectedWeek === currentWeek ? example : []) : JSON.parse(stored);
-}
-
-function demoTrash(selectedWeek = week) {
-  return JSON.parse(sessionStorage.getItem('robot-notebook-trash:' + selectedWeek) || '[]');
-}
-
 function getRoute() {
   const [view, id] = location.hash.slice(1).split('/');
+  if (!workspaceKey && view !== 'help') return { view: 'matrix' };
   return { view: view || 'matrix', id };
 }
 
@@ -148,6 +114,13 @@ async function load() {
     renderHelp();
     return;
   }
+  if (!workspaceKey) {
+    topbar.hidden = true;
+    renderNav('matrix');
+    main.innerHTML = matrix();
+    document.title = '项目进展 · manifold-sz';
+    return;
+  }
   topbar.hidden = false;
   renderNav(view);
   state = undefined;
@@ -155,23 +128,23 @@ async function load() {
   write.hidden = true;
   main.innerHTML = '<p class="message" role="status">正在加载团队周报…</p>';
   try {
-    const result = demo
-      ? { projects: demoRoster('projects', exampleProjects), members: demoRoster('members', exampleMembers), entries: demoEntries(), deletedEntries: demoTrash() }
-      : await api('/api/state?week=' + week);
+    const result = await api('/api/state?week=' + week);
     if (serial !== requestNumber) return;
-    state = { ...result, memberId: selectMember(result.members) ?? (demo ? exampleMembers[0].id : null) };
+    state = { ...result, memberId: selectMember(result.members) };
     render();
   } catch (error) {
     if (serial !== requestNumber) return;
     state = undefined;
     main.innerHTML = '<p class="message" role="alert">' + h(error.message) +
-      ' <button class="secondary" data-retry>重试</button> <button class="secondary" data-demo>查看示例</button></p>';
+      ' <button class="secondary" type="button" data-retry>重试</button></p>';
   }
 }
 
 function renderNav(view) {
   const link = (key, label) => '<a class="nav-link" href="#' + key + '"' + current(view === key) + '>' + label + '</a>';
-  nav.innerHTML = link('matrix', '项目进展') + link('mine', '成员周报') + link('scores', '评分汇总') + link('manage', '管理') + link('help', '使用指南');
+  const teamLinks = workspaceKey ? link('mine', '成员周报') + link('scores', '评分汇总') + link('manage', '管理') : '';
+  nav.innerHTML = link('matrix', '项目进展') + teamLinks + link('help', '使用指南');
+  backToMatrix.hidden = view === 'matrix';
 }
 
 function projectStrip(id) {
@@ -182,17 +155,21 @@ function projectStrip(id) {
 }
 
 function matrix() {
+  const heading = '<header class="report-heading"><h1>项目周报</h1><p>按项目和成员查看每周进展。</p></header>';
+  const sectionHeading = '<section><div class="section-head"><h2>周进展矩阵</h2></div>';
+  if (!workspaceKey) {
+    return heading + sectionHeading + '<p class="message">请使用团队分享的填写链接查看和填写周报。</p></section>';
+  }
   const projects = visibleItems('projects');
   const rows = visibleItems('members').map((member) => '<tr><th scope="row"><a class="row-person" href="#member/' + h(member.id) + '">' + h(member.name) + '</a></th>' +
     projects.map((project) => {
       const row = find(member.id, project.id);
-      if (!row && (member.id !== state.memberId || member.active === false || project.active === false || demo)) return '<td><span class="empty-cell" aria-label="未填写">—</span></td>';
+      if (!row && (member.id !== state.memberId || member.active === false || project.active === false)) return '<td><span class="empty-cell" aria-label="未填写">—</span></td>';
       const act = !row ? 'data-edit="' + project.id + '"' : 'data-go="#record/' + member.id + '/' + project.id + '"';
       return '<td><button type="button" class="matrix-cell cell-button" ' + act + ' aria-label="' + h(member.name + ' · ' + project.name + (row ? ' · 查看进展' : ' · 填写进展')) + '">' +
         (row ? '<strong>' + h(row.progress.split('\n')[0]) + '</strong><em>' + (row.total ? row.done + '/' + row.total + ' · ' + percent(row.done, row.total) : '待评分') + '</em>' : '<em>＋ 填写进展</em>') + '</button></td>';
     }).join('') + '</tr>').join('');
-  return '<header class="report-heading"><h1>项目周报</h1><p>按项目和成员查看每周进展。</p></header>' + projectStrip() +
-    '<section><div class="section-head"><h2>周进展矩阵</h2></div>' +
+  return heading + projectStrip() + sectionHeading +
     '<div class="table-wrap" tabindex="0" aria-label="可横向滚动的周进展矩阵"><table class="matrix"><thead><tr><th scope="col">成员</th>' +
     projects.map((project) => '<th scope="col"><a href="#project/' + project.id + '">' + h(project.name) + '</a></th>').join('') + '</tr></thead><tbody>' +
     rows + '</tbody></table></div><p class="legend">— 表示未填写。完成率按周报中的任务清单计算。</p></section>';
@@ -244,23 +221,6 @@ function clearMedia(container) {
   }
 }
 
-async function demoMedia(id, file) {
-  demoDatabase ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open('robot-notebook-demo-media', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('files');
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  const database = await demoDatabase;
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction('files', file ? 'readwrite' : 'readonly');
-    const files = transaction.objectStore('files');
-    const request = file ? files.put(file, id) : files.get(id);
-    transaction.oncomplete = () => resolve(request.result);
-    transaction.onabort = () => reject(transaction.error);
-  });
-}
-
 async function showMedia(node, pendingFiles, play) {
   if (loadingMedia.has(node)) return;
   const status = node.parentElement.querySelector('[data-media-status], [data-play-video]');
@@ -274,7 +234,6 @@ async function showMedia(node, pendingFiles, play) {
   }
   try {
     let file = pendingFiles?.get(id);
-    if (!file && demo) file = await demoMedia(id);
     if (!file && workspaceKey) {
       const response = await fetch(apiOrigin + '/api/media/' + id, {
         headers: { 'X-Workspace-Key': workspaceKey }, credentials: 'omit'
@@ -324,7 +283,7 @@ function projectPage(project) {
 function memberPage(member, own) {
   if (!member) return '<header class="page-heading"><div><h1>成员周报</h1><p>从上方选择你的名字，再按项目填写。</p></div></header>';
   return '<header class="page-heading"><div><h1>' + h(member.name) + ' · 周报</h1><p>' +
-    (own && !demo ? '填写本周进展和任务评分。' : '这名成员在各项目的本周进展。') + '</p></div></header><div class="cards">' +
+    (own ? '填写本周进展和任务评分。' : '这名成员在各项目的本周进展。') + '</p></div></header><div class="cards">' +
     state.projects.filter((project) => project.active !== false || find(member.id, project.id)).map((project) => recordCard(find(member.id, project.id), member, project, 'member')).join('') + '</div>';
 }
 
@@ -395,9 +354,9 @@ function renderHelp() {
   clearMedia(main);
   main.innerHTML = '<article class="usage-guide">' +
     '<header class="page-heading"><h1>使用指南</h1></header>' +
-    '<section><h2>进入团队空间</h2><p>打开团队分享的填写链接，页面顶部显示「团队周报」，无需登录。直接打开网站时会显示「示例数据」，可以在当前标签页试填。</p></section>' +
+    '<section><h2>进入团队空间</h2><p>打开团队分享的填写链接，页面顶部显示「团队周报」，无需登录。普通网址显示矩阵入口和使用指南。</p></section>' +
     '<section><h2>查看和填写周报</h2><ol>' +
-    '<li>先在右上角选择周次。矩阵里每行是一位成员，每列是一个项目，点已填写的格子可看正文。</li>' +
+    '<li>先在右上角选择周次。矩阵里每行是一位成员，每列是一个项目，点已填写的格子可看正文。点「返回矩阵」可回到当前周的总览。</li>' +
     '<li>点「添加周报」，选择成员和项目，列出本周任务，勾选已完成的任务。</li>' +
     '<li>填写本周进展，按需补充问题与风险、下周计划，然后点「保存」。</li>' +
     '</ol><p>要修改自己的周报，到「成员周报」选择自己的名字，找到对应项目，点「编辑周报」。</p></section>' +
@@ -443,7 +402,7 @@ function render() {
   clearMedia(main);
   main.innerHTML = content;
   main.querySelectorAll('img[data-media-id]').forEach((image) => showMedia(image));
-  document.querySelector('#mode-label').textContent = demo ? '示例数据' : '团队周报';
+  document.querySelector('#mode-label').textContent = '团队周报';
   document.title = label + ' · manifold-sz';
   write.hidden = view === 'manage' || view === 'trash';
   personPicker.hidden = view !== 'mine';
@@ -615,8 +574,7 @@ function entryFields(memberId, projectId) {
     '<div class="task-list">' + tasks.map(taskRow).join('') + '</div><small id="live-score" aria-live="polite"></small></section>' +
     reportBody('progress', '本周进展', entry?.progress) +
     reportBody('blockers', '问题与风险（选填）', entry?.blockers) +
-    reportBody('nextSteps', '下周计划（选填）', entry?.next_steps) +
-    (demo ? '<p class="demo-hint">示例周报仅保存在当前标签页。</p>' : '');
+    reportBody('nextSteps', '下周计划（选填）', entry?.next_steps);
   refreshTaskControls();
   hydrateEditorMedia(fields);
 }
@@ -646,7 +604,7 @@ async function importMarkdown(file) {
     const parsed = parseWeeklyMarkdown(await file.text());
     let result = state;
     if (parsed.week !== week) {
-      result = demo ? { ...state, entries: demoEntries(parsed.week), deletedEntries: demoTrash(parsed.week) } : await api('/api/state?week=' + parsed.week);
+      result = await api('/api/state?week=' + parsed.week);
     }
     if (!editor.open || editing !== draft) return;
     const matches = (kind, name) => liveItems(result[kind]).filter((item) => item.name === name);
@@ -742,10 +700,6 @@ async function persistMedia(text) {
   const ids = new Set(Array.from(markdownLinks(text), ([, embedded, , value]) => embedded ? markdownMedia(value)?.id : null));
   const pending = [...editing.media].filter(([id]) => ids.has(id));
   for (const [index, [id, file]] of pending.entries()) {
-    if (demo) {
-      await demoMedia(id, file);
-      continue;
-    }
     formMessage.textContent = '正在上传附件 ' + (index + 1) + ' / ' + pending.length + '…';
     const response = await fetch(apiOrigin + '/api/media/' + id, {
       method: 'POST', body: file, credentials: 'omit',
@@ -777,16 +731,7 @@ function openRosterEditor(kind, id) {
 async function updateRoster(kind, item, changes) {
   const { id = '', name, description = '', active = true, revision = 0 } = { ...item, ...changes };
   if (!name.trim()) throw new Error('请填写名称。');
-  if (demo) {
-    const saved = { id: id || crypto.randomUUID(), name: name.trim(), description: description.trim(), active, revision: revision + 1 };
-    const items = [...state[kind]];
-    const index = items.findIndex((entry) => entry.id === id);
-    if (index < 0) items.push(saved);
-    else items[index] = saved;
-    sessionStorage.setItem('robot-notebook-demo:' + kind, JSON.stringify(items));
-  } else {
-    await api('/api/roster', { kind, id, name, description, active, revision });
-  }
+  await api('/api/roster', { kind, id, name, description, active, revision });
 }
 
 async function toggleRoster(button) {
@@ -807,11 +752,6 @@ async function toggleRoster(button) {
   }
 }
 
-function saveDemoTrash(reportWeek, entries, deleted) {
-  sessionStorage.setItem('robot-notebook-demo:' + reportWeek, JSON.stringify(entries));
-  sessionStorage.setItem('robot-notebook-trash:' + reportWeek, JSON.stringify(deleted));
-}
-
 async function deleteReport(button) {
   if (!state) return;
   const { memberId, projectId } = button.dataset;
@@ -821,12 +761,7 @@ async function deleteReport(button) {
   const reportWeek = week;
   button.disabled = true;
   try {
-    if (demo) {
-      const removed = { ...entry, id: crypto.randomUUID(), deletedAt: new Date().toISOString() };
-      saveDemoTrash(reportWeek, records().filter((item) => item !== entry), [removed, ...state.deletedEntries]);
-    } else {
-      await api('/api/trash', { action: 'delete', week: reportWeek, memberId, projectId, revision: entry.revision });
-    }
+    await api('/api/trash', { action: 'delete', week: reportWeek, memberId, projectId, revision: entry.revision });
     if (week === reportWeek && getRoute().view === 'record') {
       history.replaceState(null, '', location.pathname + location.search + '#matrix');
     }
@@ -845,17 +780,7 @@ async function restoreReport(button) {
   const reportWeek = week;
   button.disabled = true;
   try {
-    if (demo) {
-      const removed = state.deletedEntries.find((item) => item.id === id);
-      if (!removed) return;
-      if (find(removed.member_id, removed.project_id)) {
-        throw new Error('同一成员和项目已有周报。先删除现有周报，再恢复这一条。');
-      }
-      const { id: removedId, deletedAt, ...entry } = removed;
-      saveDemoTrash(reportWeek, [...records(), entry], state.deletedEntries.filter((item) => item.id !== removedId));
-    } else {
-      await api('/api/trash', { action: 'restore', week: reportWeek, id });
-    }
+    await api('/api/trash', { action: 'restore', week: reportWeek, id });
     await load();
     notify('周报已恢复');
   } catch (error) {
@@ -881,12 +806,6 @@ document.addEventListener('click', (event) => {
   const button = event.target.closest('button');
   if (!button) return;
   if (button.dataset.week) onChangeWeek(iso(offset(dateAt(week), Number(button.dataset.week))));
-  if ('demo' in button.dataset) {
-    sessionStorage.removeItem(keyStorage);
-    workspaceKey = null;
-    demo = true;
-    load();
-  }
   if ('edit' in button.dataset) openEntry(button.dataset.edit, button.dataset.memberId);
   if ('importMarkdown' in button.dataset &&
       (!editing.dirty || window.confirm('导入会替换表单里未保存的内容。继续导入吗？'))) markdownFile.click();
@@ -1007,16 +926,15 @@ weekPicker.addEventListener('change', () => {
 });
 window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);
-  if (demo && state) render();
-  else load();
+  load();
 });
 setInterval(async () => {
-  if (!state || demo || document.hidden || editor.open || getRoute().view !== 'scores') return;
+  if (!state || document.hidden || editor.open || getRoute().view !== 'scores') return;
   const selectedWeek = week;
   const currentRequest = requestNumber;
   try {
     const updated = await api('/api/state?week=' + selectedWeek);
-    if (state && currentRequest === requestNumber && !demo && !editor.open && getRoute().view === 'scores' &&
+    if (state && currentRequest === requestNumber && !editor.open && getRoute().view === 'scores' &&
         ['entries', 'members', 'projects'].some((key) => JSON.stringify(state[key]) !== JSON.stringify(updated[key]))) {
       state = { ...updated, memberId: selectMember(updated.members) };
       render();
@@ -1088,20 +1006,11 @@ form.addEventListener('submit', async (event) => {
   formMessage.textContent = '';
   try {
     await persistMedia([progress, blockers, nextSteps].join('\n'));
-    if (demo) {
-      const saved = {
-        member_id: memberId, project_id: projectId, tasks, progress, blockers, next_steps: nextSteps,
-        done: tasks.filter((task) => task.done).length, total: tasks.length, revision: revision + 1
-      };
-      const others = records().filter((entry) => entry.member_id !== memberId || entry.project_id !== projectId);
-      sessionStorage.setItem('robot-notebook-demo:' + reportWeek, JSON.stringify([...others, saved]));
-    } else {
-      await api('/api/entry', { week: reportWeek, memberId, projectId, revision, tasks, progress, blockers, nextSteps });
-    }
+    await api('/api/entry', { week: reportWeek, memberId, projectId, revision, tasks, progress, blockers, nextSteps });
     sessionStorage.setItem(personStorage, memberId);
     editor.close();
     await load();
-    notify(demo ? '示例周报已保存' : '周报已保存');
+    notify('周报已保存');
   } catch (error) {
     formMessage.textContent = error.message;
   } finally {

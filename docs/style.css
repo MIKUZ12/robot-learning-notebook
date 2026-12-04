@@ -44,6 +44,8 @@ h1, h2, h3, p { margin: 0; }
 .primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
 .primary:hover { background: #43392e; }
 .secondary:hover { background: #f0ede7; }
+.back-to-matrix { display: inline-flex; align-items: center; }
+.topbar[hidden] + .back-to-matrix { margin-top: 15px; }
 .primary:disabled { opacity: .6; cursor: wait; }
 main { padding-bottom: 54px; }
 .report-heading { border-top: 1px solid var(--line); padding-block: 24px 22px; }
@@ -136,7 +138,7 @@ dialog::backdrop { background: #1e1b167a; }
 .checklist { list-style: none; margin: 4px 0 0; padding: 0; }
 .checklist li { display: grid; grid-template-columns: 18px 1fr; gap: 6px; align-items: baseline; overflow-wrap: anywhere; }
 .checklist .mark { color: var(--accent); }
-.form-week, .demo-hint { color: var(--muted); font-size: .84rem; }
+.form-week { color: var(--muted); font-size: .84rem; }
 
 .roster-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 18px; }
 .roster-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); background: var(--white); }
