@@ -113,9 +113,21 @@ function renderWeek() {
   document.querySelector('#week-label').textContent = format.formatRange(dateAt(week), offset(dateAt(week), 6));
 }
 
+async function projectTodosFor(view, id) {
+  if (view !== 'project' || !id) return null;
+  try {
+    const items = localWorkspace
+      ? localItems('todos:' + id)
+      : (await api('/api/project?projectId=' + encodeURIComponent(id))).todos;
+    return { id, items };
+  } catch (error) {
+    return { id, error: error.message };
+  }
+}
+
 async function load() {
   const serial = ++requestNumber;
-  const { view } = getRoute();
+  const { view, id } = getRoute();
   if (view === 'help') {
     renderHelp();
     return;
@@ -127,11 +139,14 @@ async function load() {
   write.hidden = true;
   main.innerHTML = '<p class="message" role="status">正在加载团队周报…</p>';
   try {
-    const result = localWorkspace
-      ? { projects: localItems('projects'), members: localItems('members'), entries: localItems(week), deletedEntries: localItems('trash:' + week) }
-      : await api('/api/state?week=' + week);
+    const stars = localWorkspace ? new Set(localItems('stars')) : null;
+    const workspace = localWorkspace ? {
+      projects: localItems('projects').map((project) => ({ ...project, starred: stars.has(project.id) })),
+      members: localItems('members'), entries: localItems(week), deletedEntries: localItems('trash:' + week)
+    } : api('/api/state?week=' + week);
+    const [result, projectTodos] = await Promise.all([workspace, projectTodosFor(view, id)]);
     if (serial !== requestNumber) return;
-    state = { ...result, memberId: selectMember(result.members) };
+    state = { ...result, projectTodos, memberId: selectMember(result.members) };
     render();
   } catch (error) {
     if (serial !== requestNumber) return;
@@ -154,6 +169,13 @@ function projectStrip(id) {
   ).join('') + '</nav>';
 }
 
+function projectStar(project) {
+  const label = '星标项目「' + project.name + '」';
+  return '<button class="project-star" type="button" data-project-star="' + h(project.id) + '" aria-label="' + h(label) +
+    '" title="' + (project.starred ? '取消星标' : '添加星标') + '" aria-pressed="' + Boolean(project.starred) + '"' +
+    (project.active === false ? ' disabled' : '') + '>' + icon('star') + '</button>';
+}
+
 function matrix() {
   const projects = visibleItems('projects');
   const members = visibleItems('members');
@@ -171,7 +193,8 @@ function matrix() {
     return '<tr><th scope="row">' + person + '</th>' + cells + '</tr>';
   }).join('');
   const headings = projects.length
-    ? projects.map((project) => '<th scope="col"><a href="#project/' + h(project.id) + '">' + h(project.name) + '</a></th>').join('')
+    ? projects.map((project) => '<th scope="col"><div class="project-name"><a href="#project/' + h(project.id) + '">' +
+      h(project.name) + '</a>' + projectStar(project) + '</div></th>').join('')
     : '<th scope="col">项目</th><th scope="col"></th><th scope="col"></th>';
   return '<header class="report-heading"><h1>项目周报</h1><p>按项目和成员查看每周进展。</p></header>' + (projects.length ? projectStrip() : '') +
     '<section><div class="section-head"><h2>周进展矩阵</h2></div>' +
@@ -294,11 +317,34 @@ function recordCard(entry, member, project, axis) {
     (editable ? '<div class="card-actions"><button class="secondary" type="button" data-edit="' + project.id + '" data-member-id="' + h(member.id) + '">' + (entry ? '编辑周报' : '添加周报') + '</button></div>' : '') + '</article>';
 }
 
+function projectTodoList(project) {
+  const active = project.active !== false;
+  const list = state.projectTodos;
+  const heading = '<section class="project-todos" aria-labelledby="project-todo-heading"><div class="section-head">' +
+    '<h2 id="project-todo-heading">项目待办</h2>' +
+    (active && !list?.error ? '<button class="secondary" type="button" data-edit-todo>＋ 添加待办</button>' : '') + '</div>';
+  if (list?.error) {
+    return heading + '<p class="message" role="status">' + h(list.error) +
+      ' <button class="secondary" type="button" data-retry>重试</button></p></section>';
+  }
+  const todos = list?.id === project.id ? list.items : [];
+  if (!todos.length) return heading + '<p class="message hint">暂无待办。</p></section>';
+  const rows = todos.map((todo) => '<li class="roster-row todo-row"><label>' +
+    '<input type="checkbox" data-todo-done="' + h(todo.id) + '"' + (todo.done ? ' checked' : '') +
+    (active ? '' : ' disabled') + '><span>' + h(todo.text) + '</span></label>' +
+    (active ? '<div class="roster-actions"><button class="secondary" type="button" data-edit-todo="' + h(todo.id) +
+      '" aria-label="' + h('编辑待办「' + todo.text + '」') + '">编辑</button><button class="secondary report-delete" type="button" data-delete-todo="' +
+      h(todo.id) + '" aria-label="' + h('删除待办「' + todo.text + '」') + '">删除</button></div>' : '') + '</li>');
+  return heading + '<ul class="roster-list">' + rows.join('') + '</ul></section>';
+}
+
 function projectPage(project) {
   const entries = records().filter((entry) => entry.project_id === project.id);
   const total = tally(entries);
-  return projectStrip(project.id) + '<header class="page-heading"><div><h1>' + h(project.name) + '</h1><p>' + h(project.description) + '</p></div>' +
+  return projectStrip(project.id) + '<header class="page-heading"><div><div class="project-name"><h1>' + h(project.name) +
+    '</h1>' + projectStar(project) + '</div><p>' + h(project.description) + '</p></div>' +
     '<span class="pill">' + (total.total ? total.done + '/' + total.total + ' · ' + percent(total.done, total.total) : '暂无评分') + '</span></header>' +
+    projectTodoList(project) + '<div class="section-head"><h2>成员周报</h2></div>' +
     '<div class="cards">' + state.members.filter((member) => member.active !== false || find(member.id, project.id)).map((member) => recordCard(find(member.id, project.id), member, project, 'project')).join('') + '</div>';
 }
 
@@ -382,6 +428,7 @@ function renderHelp() {
     '<li>点「添加周报」，选择成员和项目，列出本周任务，勾选已完成的任务。</li>' +
     '<li>填写本周进展，按需补充问题与风险、下周计划，然后点「保存」。</li>' +
     '</ol><p>要修改自己的周报，到「成员周报」选择自己的名字，找到对应项目，点「编辑周报」。</p></section>' +
+    '<section><h2>星标和项目待办</h2><p>点击矩阵列头或项目名旁的小星星，可切换项目星标。打开项目页，从「项目待办」添加任务，完成后可勾选。团队的星标和项目待办会跨周保留。</p></section>' +
     '<section><h2>插入图片和视频</h2><p>把文件拖到想插入的正文位置，或把光标放好后按 <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> 粘贴。也可以点正文栏旁的「插入图片」或「插入视频」。附件会直接显示在正文中。</p>' +
     '<p class="hint">图片支持 PNG、JPEG、WebP、GIF，每张最多 10 MB。视频支持 MP4、WebM，每段最多 25 MB。</p></section>' +
     '<section><h2>导入 Markdown</h2><p>按格式指南整理原始周报，也可以把指南和原始材料交给 coding agent。生成 <code>.md</code> 文件后，从「添加周报 → 导入 Markdown」打开，核对成员、项目、周次和任务清单，再点保存。</p>' +
@@ -637,7 +684,7 @@ async function importMarkdown(file) {
       throw new Error('无法匹配唯一的成员或项目，请核对管理页中的名称。');
     }
     week = parsed.week;
-    state = { ...result, memberId: selectMember(result.members) };
+    state = { ...result, projectTodos: state.projectTodos, memberId: selectMember(result.members) };
     renderWeek();
     syncUrl();
     render();
@@ -736,6 +783,58 @@ async function persistMedia(text) {
       const result = await response.json().catch(() => ({}));
       throw new Error(result.message || '附件上传失败，请重试。');
     }
+  }
+}
+
+function openTodoEditor(todoId) {
+  const project = state?.projects.find((item) => item.id === getRoute().id);
+  const todo = state?.projectTodos?.items?.find((item) => item.id === todoId);
+  if (!project || project.active === false || editor.open || (todoId && !todo)) return;
+  editing = {
+    type: 'todo', projectId: project.id, id: todo?.id ?? crypto.randomUUID(),
+    revision: todo?.revision ?? 0, done: todo?.done ?? false
+  };
+  formMessage.textContent = '';
+  form.querySelector('[type="submit"]').disabled = false;
+  document.querySelector('#dialog-title').textContent = todo ? '编辑待办' : '添加待办';
+  fields.innerHTML = '<label>待办内容<input name="text" maxlength="200" required value="' + h(todo?.text) + '"></label>';
+  editor.showModal();
+  fields.querySelector('input').focus();
+}
+
+async function updateProject(projectId, changes) {
+  if (!localWorkspace) return api('/api/project', { projectId, ...changes });
+  const { action, id, text, done, revision, starred } = changes;
+  if (action === 'star') {
+    const stars = new Set(localItems('stars'));
+    if (starred) stars.add(projectId);
+    else stars.delete(projectId);
+    sessionStorage.setItem(localStoragePrefix + 'stars', JSON.stringify([...stars]));
+    return;
+  }
+  const key = 'todos:' + projectId;
+  const todos = localItems(key);
+  const index = todos.findIndex((todo) => todo.id === id);
+  if ((todos[index]?.revision ?? 0) !== revision) throw new Error('待办已更新，请刷新后再试。');
+  if (action === 'delete') todos.splice(index, 1);
+  else {
+    const saved = { id, text, done, revision: revision + 1 };
+    if (index < 0) todos.push(saved);
+    else todos[index] = saved;
+  }
+  sessionStorage.setItem(localStoragePrefix + key, JSON.stringify(todos));
+}
+
+async function updateProjectControl(control, projectId, changes) {
+  control.disabled = true;
+  try {
+    await updateProject(projectId, changes);
+    await load();
+  } catch (error) {
+    if (control.matches('[data-todo-done]')) control.checked = !changes.done;
+    notify(error.message);
+  } finally {
+    control.disabled = false;
   }
 }
 
@@ -896,6 +995,17 @@ document.addEventListener('click', (event) => {
   if ('toggleRoster' in button.dataset) toggleRoster(button);
   if ('deleteReport' in button.dataset) deleteReport(button);
   if ('restoreReport' in button.dataset) restoreReport(button);
+  if (button.dataset.projectStar) {
+    const project = state?.projects.find((item) => item.id === button.dataset.projectStar);
+    if (project) updateProjectControl(button, project.id, { action: 'star', starred: !project.starred });
+  }
+  if ('editTodo' in button.dataset) openTodoEditor(button.dataset.editTodo);
+  if (button.dataset.deleteTodo) {
+    const todo = state?.projectTodos?.items?.find((item) => item.id === button.dataset.deleteTodo);
+    if (todo && window.confirm('删除这条项目待办？')) {
+      updateProjectControl(button, getRoute().id, { action: 'delete', id: todo.id, revision: todo.revision });
+    }
+  }
   if ('addTask' in button.dataset) {
     const list = fields.querySelector('.task-list');
     list.insertAdjacentHTML('beforeend', taskRow());
@@ -914,6 +1024,12 @@ document.addEventListener('click', (event) => {
   if ('close' in button.dataset && !form.querySelector('[type="submit"]').disabled) editor.close();
   if ('retry' in button.dataset) load();
   if (button.dataset.go) location.hash = button.dataset.go;
+});
+main.addEventListener('change', (event) => {
+  const checkbox = event.target;
+  if (!checkbox.matches('[data-todo-done]')) return;
+  const todo = state?.projectTodos?.items?.find((item) => item.id === checkbox.dataset.todoDone);
+  if (todo) updateProjectControl(checkbox, getRoute().id, { ...todo, action: 'save', done: checkbox.checked });
 });
 markdownFile.addEventListener('change', () => {
   const file = markdownFile.files[0];
@@ -982,8 +1098,7 @@ weekPicker.addEventListener('change', () => {
 });
 window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);
-  if (localWorkspace && state) render();
-  else load();
+  load();
 });
 setInterval(async () => {
   if (!state || localWorkspace || document.hidden || editor.open || getRoute().view !== 'scores') return;
@@ -1031,14 +1146,21 @@ form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = form.querySelector('[type="submit"]');
   const data = new FormData(form);
-  if (editing.type === 'roster') {
+  if (editing.type === 'roster' || editing.type === 'todo') {
+    const draft = editing;
+    const text = data.get('text')?.trim();
+    if (draft.type === 'todo' && (!text || text.length > 200)) {
+      formMessage.textContent = '请填写待办内容（最多 200 字）。';
+      return;
+    }
     button.disabled = true;
     formMessage.textContent = '';
     try {
-      await updateRoster(editing.kind, editing.item, Object.fromEntries(data));
+      if (draft.type === 'roster') await updateRoster(draft.kind, draft.item, Object.fromEntries(data));
+      else await updateProject(draft.projectId, { action: 'save', id: draft.id, revision: draft.revision, done: draft.done, text });
       editor.close();
       await load();
-      notify('设置已保存');
+      notify(draft.type === 'todo' ? '待办已保存' : '设置已保存');
     } catch (error) {
       formMessage.textContent = error.message;
     } finally {

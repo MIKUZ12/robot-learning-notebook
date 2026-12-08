@@ -53,20 +53,83 @@ async function saveRoster(db, data, team) {
 }
 
 async function getState(db, week, team) {
-  const [members, projects] = await Promise.all([
-    rosterFor(db, team, 'members'), rosterFor(db, team, 'projects')
-  ]);
-  const [{ results: entries }, { results: deletedEntries }] = await Promise.all([
+  const [members, projects, { results: stars }, { results: entries }, { results: deletedEntries }] = await Promise.all([
+    rosterFor(db, team, 'members'),
+    rosterFor(db, team, 'projects'),
+    db.prepare('SELECT project_id FROM project_stars').all(),
     db.prepare('SELECT ' + entryColumns + ', revision FROM entries WHERE week = ?').bind(week).all(),
     db.prepare(
       "SELECT id, member_id, project_id, substr(progress, 1, 120) AS summary, replace(deleted_at, ' ', 'T') || 'Z' AS deletedAt " +
       'FROM deleted_entries WHERE week = ? ORDER BY deleted_at DESC, id'
     ).bind(week).all()
   ]);
+  const starredProjects = new Set(stars.map(({ project_id }) => project_id));
   return json({
-    projects, members, deletedEntries,
+    projects: projects.map((project) => ({ ...project, starred: starredProjects.has(project.id) })),
+    members, deletedEntries,
     entries: entries.map(({ tasks_json, ...entry }) => ({ ...entry, tasks: tasks_json ? JSON.parse(tasks_json) : [] }))
   });
+}
+
+const projectTodoFields = 'id, text, done, revision';
+const projectStillActive = 'NOT EXISTS (SELECT 1 FROM projects WHERE id = ? AND active = 0)';
+
+async function getProjectTodos(db, team, projectId) {
+  const projects = await rosterFor(db, team, 'projects');
+  if (!projects.some((project) => project.id === projectId)) return fail('找不到这个项目。', 404);
+  const { results } = await db.prepare(
+    'SELECT ' + projectTodoFields + ' FROM project_todos WHERE project_id = ? ORDER BY created_at, rowid'
+  ).bind(projectId).all();
+  return json({ todos: results.map((todo) => ({ ...todo, done: todo.done === 1 })) });
+}
+
+async function updateProject(db, data, team) {
+  const { projectId, action, starred, id, revision, done } = data;
+  const projects = await rosterFor(db, team, 'projects');
+  if (!projects.some((project) => project.id === projectId && project.active)) {
+    return fail('请选择正在使用的项目。', 404);
+  }
+  if (action === 'star') {
+    if (typeof starred !== 'boolean') return fail('星标状态无效。', 400);
+    if (starred) {
+      await db.prepare('INSERT OR IGNORE INTO project_stars (project_id) SELECT ? WHERE ' + projectStillActive)
+        .bind(projectId, projectId).run();
+    } else {
+      await db.prepare('DELETE FROM project_stars WHERE project_id = ? AND ' + projectStillActive)
+        .bind(projectId, projectId).run();
+    }
+    return json({ projectId });
+  }
+  if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id) || !Number.isSafeInteger(revision) || revision < 0) {
+    return fail('待办标识或版本无效。', 400);
+  }
+  const conflict = '待办已在另一处更新或删除，请刷新后再试。';
+  if (action === 'delete') {
+    const result = await db.prepare(
+      'DELETE FROM project_todos WHERE id = ? AND project_id = ? AND revision = ? AND ' + projectStillActive
+    ).bind(id, projectId, revision, projectId).run();
+    return result.meta.changes ? json({ id }) : fail(conflict, 409);
+  }
+  const text = typeof data.text === 'string' ? data.text.trim() : '';
+  if (action !== 'save' || !text || text.length > 200 || typeof done !== 'boolean') {
+    return fail('请填写待办内容（最多 200 字）。', 400);
+  }
+  if (revision === 0) {
+    const saved = await db.prepare(
+      'INSERT INTO project_todos (id, project_id, text, done) SELECT ?, ?, ?, ? WHERE ' + projectStillActive +
+      ' ON CONFLICT (id) DO NOTHING RETURNING id'
+    ).bind(id, projectId, text, Number(done), projectId).first();
+    if (saved) return json(saved);
+    const existing = await db.prepare(
+      'SELECT id FROM project_todos WHERE id = ? AND project_id = ? AND text = ? AND done = ? AND revision = 1'
+    ).bind(id, projectId, text, Number(done)).first();
+    return existing ? json(existing) : fail(conflict, 409);
+  }
+  const result = await db.prepare(
+    'UPDATE project_todos SET text = ?, done = ?, revision = revision + 1 ' +
+    'WHERE id = ? AND project_id = ? AND revision = ? AND ' + projectStillActive
+  ).bind(text, Number(done), id, projectId, revision, projectId).run();
+  return result.meta.changes ? json({ id }) : fail(conflict, 409);
 }
 
 async function updateTrash(db, data) {
@@ -240,7 +303,7 @@ async function handleMedia(request, bucket, id, trustedOrigin) {
 
 async function handleApi(request, env, url, trustedOrigin) {
   const mediaId = url.pathname.match(/^\/api\/(?:image|media)\/([0-9a-f]{64})$/)?.[1];
-  if (!mediaId && !['/api/state', '/api/entry', '/api/roster', '/api/trash'].includes(url.pathname)) return fail('页面不存在。', 404);
+  if (!mediaId && !['/api/state', '/api/entry', '/api/roster', '/api/trash', '/api/project'].includes(url.pathname)) return fail('页面不存在。', 404);
   if (request.method === 'OPTIONS') {
     if (!trustedOrigin) return fail('来源无效。', 403);
     return new Response(null, { status: 204, headers: {
@@ -259,6 +322,9 @@ async function handleApi(request, env, url, trustedOrigin) {
     const week = url.searchParams.get('week');
     return validWeek(week) ? getState(env.DB, week, team) : fail('周次格式无效。', 400);
   }
+  if (url.pathname === '/api/project' && request.method === 'GET') {
+    return getProjectTodos(env.DB, team, url.searchParams.get('projectId'));
+  }
   if (url.pathname === '/api/state' || request.method !== 'POST') return fail('无效请求方法。', 405);
   if (!trustedOrigin || !request.headers.get('content-type')?.startsWith('application/json')) {
     return fail('请从周报页面提交。', 403);
@@ -270,6 +336,7 @@ async function handleApi(request, env, url, trustedOrigin) {
   catch { return fail('提交格式无效。', 400); }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return fail('提交格式无效。', 400);
   if (url.pathname === '/api/trash') return updateTrash(env.DB, data);
+  if (url.pathname === '/api/project') return updateProject(env.DB, data, team);
   return url.pathname === '/api/roster' ? saveRoster(env.DB, data, team) : saveEntry(env.DB, data, team, env.BUCKET);
 }
 
