@@ -257,6 +257,33 @@ const mediaTypes = {
   'video/mp4': (bytes) => ascii(bytes, 4, 8) === 'ftyp',
   'video/webm': (bytes) => [26, 69, 223, 163].every((byte, index) => bytes[index] === byte)
 };
+const videoPartBytes = 8 * 1024 * 1024;
+const maxVideoBytes = 250 * 1024 * 1024;
+const mediaLinkSeconds = 4 * 60 * 60;
+const mediaKey = (id) => 'weekly/' + id;
+const isVideoType = (type) => type === 'video/mp4' || type === 'video/webm';
+const hex = (bytes) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
+const encode = (value) => new TextEncoder().encode(value);
+
+function mediaSigningKey(secret) {
+  return crypto.subtle.importKey('raw', encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+
+async function signMediaLink(secret, fields, claims = {}) {
+  const expires = Math.floor(Date.now() / 1000) + mediaLinkSeconds;
+  const signature = await crypto.subtle.sign('HMAC', await mediaSigningKey(secret), encode(JSON.stringify([...fields, expires])));
+  return new URLSearchParams({ ...claims, expires, signature: hex(signature) });
+}
+
+async function verifyMediaLink(secret, params, fields) {
+  const expires = Number(params.get('expires'));
+  const signature = params.get('signature');
+  const now = Math.floor(Date.now() / 1000);
+  if (!secret || !Number.isSafeInteger(expires) || expires < now || expires > now + mediaLinkSeconds ||
+      !/^[a-f0-9]{64}$/.test(signature ?? '')) return false;
+  const bytes = Uint8Array.from(signature.match(/../g), (byte) => parseInt(byte, 16));
+  return crypto.subtle.verify('HMAC', await mediaSigningKey(secret), bytes, encode(JSON.stringify([...fields, expires])));
+}
 
 function ascii(bytes, start, end) {
   return String.fromCharCode(...bytes.subarray(start, end));
@@ -291,17 +318,44 @@ async function readMedia(request, maxBytes) {
   return bytes;
 }
 
+function mediaRange(value, size) {
+  if (value === null) return null;
+  const match = value.match(/^bytes=(\d*)-(\d*)$/i);
+  if (!match || (!match[1] && !match[2])) return false;
+  const [, first, last] = match;
+  if (!first && Number(last) === 0) return false;
+  const start = first ? Number(first) : Math.max(size - Number(last), 0);
+  const end = first && last ? Math.min(Number(last), size - 1) : size - 1;
+  return Number.isSafeInteger(start) && start >= 0 && start <= end ? { offset: start, length: end - start + 1 } : false;
+}
+
+async function serveMedia(request, bucket, id) {
+  const key = mediaKey(id);
+  const head = await bucket.head(key);
+  if (!head) return fail('附件不存在。', 404);
+  const headers = {
+    'Content-Type': head.httpMetadata.contentType,
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Accept-Ranges': 'bytes',
+    'Content-Length': String(head.size)
+  };
+  if (request.method === 'HEAD') return new Response(null, { headers });
+  const range = mediaRange(request.headers.get('range'), head.size);
+  if (range === false) return new Response(null, { status: 416, headers: {
+    'Content-Range': 'bytes */' + head.size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store'
+  } });
+  const stored = await bucket.get(key, range ? { range } : undefined);
+  if (!stored) return fail('附件不存在。', 404);
+  if (!range) return new Response(stored.body, { headers });
+  headers['Content-Length'] = String(range.length);
+  headers['Content-Range'] = 'bytes ' + range.offset + '-' + (range.offset + range.length - 1) + '/' + head.size;
+  return new Response(stored.body, { headers, status: 206 });
+}
+
 async function handleMedia(request, bucket, id, trustedOrigin) {
   if (!bucket) return fail('附件存储暂时不可用。', 503);
-  if (request.method === 'GET') {
-    const stored = await bucket.get('weekly/' + id);
-    if (!stored) return fail('附件不存在。', 404);
-    return new Response(stored.body, { headers: {
-      'Content-Type': stored.httpMetadata.contentType,
-      'Cache-Control': 'private, no-store',
-      'X-Content-Type-Options': 'nosniff'
-    } });
-  }
+  if (request.method === 'GET' || request.method === 'HEAD') return serveMedia(request, bucket, id);
   if (request.method !== 'POST' || !trustedOrigin) return fail('请从周报页面上传附件。', 403);
   if (!request.body) return fail('请选择要上传的文件。', 400);
   const type = request.headers.get('content-type');
@@ -311,26 +365,104 @@ async function handleMedia(request, bucket, id, trustedOrigin) {
   if (!bytes) return fail('单个文件最多 ' + size + ' MB。', 413);
   if (!mediaTypes[type](bytes)) return fail('文件内容与所选格式不符。', 415);
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  if (Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('') !== id) return fail('附件标识无效。', 400);
-  await bucket.put('weekly/' + id, bytes, { httpMetadata: { contentType: type } });
+  if (hex(hash) !== id) return fail('附件标识无效。', 400);
+  await bucket.put(mediaKey(id), bytes, { httpMetadata: { contentType: type } });
+  return json({ id });
+}
+
+async function videoJson(request) {
+  if (!request.body || !request.headers.get('content-type')?.startsWith('application/json')) return null;
+  const bytes = await readMedia(request, 8192);
+  if (!bytes) return null;
+  try { return JSON.parse(new TextDecoder().decode(bytes)); }
+  catch { return null; }
+}
+
+function validVideoUpload(size, type) {
+  return Number.isSafeInteger(size) && size > 25 * 1024 * 1024 && size <= maxVideoBytes && isVideoType(type);
+}
+
+async function handleVideoUpload(request, env, id, action, params, trustedOrigin) {
+  if (request.method !== 'POST' || !trustedOrigin) return fail('请从周报页面上传视频。', 403);
+  const bucket = env.BUCKET;
+  if (!bucket) return fail('附件存储暂时不可用。', 503);
+  const key = mediaKey(id);
+  if (action === 'start') {
+    const { size, type } = await videoJson(request) ?? {};
+    if (!validVideoUpload(size, type)) return fail('视频支持 MP4、WebM，每段最多 250 MB。', 400);
+    const existing = await bucket.head(key);
+    if (existing) {
+      return existing.size === size && existing.httpMetadata.contentType === type
+        ? json({ complete: true }) : fail('附件标识已被使用，请重新添加视频。', 409);
+    }
+    const { uploadId } = await bucket.createMultipartUpload(key, { httpMetadata: { contentType: type } });
+    const fields = ['upload', id, uploadId, size, type];
+    const query = await signMediaLink(env.MATRIX_ACCESS_KEY, fields, { uploadId, size, type });
+    return json({ query: query.toString(), partBytes: videoPartBytes });
+  }
+  const uploadId = params.get('uploadId');
+  const size = Number(params.get('size'));
+  const type = params.get('type');
+  if (!uploadId || uploadId.length > 1024 || !validVideoUpload(size, type) ||
+      !await verifyMediaLink(env.MATRIX_ACCESS_KEY, params, ['upload', id, uploadId, size, type])) {
+    return fail('视频上传已失效，请重新保存。', 403);
+  }
+  const upload = bucket.resumeMultipartUpload(key, uploadId);
+  if (action === 'abort') {
+    await upload.abort();
+    return json({ id });
+  }
+  const count = Math.ceil(size / videoPartBytes);
+  if (action === 'part') {
+    const number = Number(params.get('number'));
+    if (!Number.isInteger(number) || number < 1 || number > count || !request.body) return fail('视频分片无效。', 400);
+    const length = Math.min(videoPartBytes, size - (number - 1) * videoPartBytes);
+    const bytes = await readMedia(request, length);
+    if (bytes?.length !== length) return fail('视频分片大小不匹配。', 400);
+    if (number === 1 && !mediaTypes[type](bytes)) return fail('文件内容与所选视频格式不符。', 415);
+    return json(await upload.uploadPart(number, bytes));
+  }
+  const { parts } = await videoJson(request) ?? {};
+  if (!Array.isArray(parts) || parts.length !== count || parts.some((part, index) =>
+    part?.partNumber !== index + 1 || typeof part.etag !== 'string' || !part.etag || part.etag.length > 128
+  )) return fail('视频分片尚未传完。', 400);
+  const existing = await bucket.head(key);
+  if (!existing) await upload.complete(parts);
+  else {
+    await upload.abort().catch(() => {});
+    if (existing.size !== size || existing.httpMetadata.contentType !== type) return fail('附件标识已被使用。', 409);
+  }
   return json({ id });
 }
 
 async function handleApi(request, env, url, trustedOrigin) {
   const mediaId = url.pathname.match(/^\/api\/(?:image|media)\/([0-9a-f]{64})$/)?.[1];
-  if (!mediaId && !['/api/state', '/api/entry', '/api/roster', '/api/trash', '/api/project'].includes(url.pathname)) return fail('页面不存在。', 404);
+  const videoUrlId = url.pathname.match(/^\/api\/video\/([0-9a-f]{64})\/play$/)?.[1];
+  const upload = url.pathname.match(/^\/api\/video\/([0-9a-f]{64})\/(start|part|finish|abort)$/);
+  if (!mediaId && !videoUrlId && !upload &&
+      !['/api/state', '/api/entry', '/api/roster', '/api/trash', '/api/project'].includes(url.pathname)) return fail('页面不存在。', 404);
   if (request.method === 'OPTIONS') {
     if (!trustedOrigin) return fail('来源无效。', 403);
     return new Response(null, { status: 204, headers: {
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'X-Workspace-Key, Content-Type',
+      'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'X-Workspace-Key, Content-Type, Range',
       'Access-Control-Max-Age': '600'
     } });
   }
   if (!env.MATRIX_ACCESS_KEY || request.headers.get('x-workspace-key') !== env.MATRIX_ACCESS_KEY) {
-    return fail('请使用团队填写链接打开正式周报。', 401);
+    const signedRead = mediaId && (request.method === 'GET' || request.method === 'HEAD') &&
+      await verifyMediaLink(env.MATRIX_ACCESS_KEY, url.searchParams, ['play', mediaId]);
+    if (!signedRead) return fail('请使用团队填写链接打开正式周报。', 401);
   }
   if (mediaId) return handleMedia(request, env.BUCKET, mediaId, trustedOrigin);
+  if (videoUrlId && request.method === 'GET') {
+    const stored = await env.BUCKET?.head(mediaKey(videoUrlId));
+    if (!isVideoType(stored?.httpMetadata?.contentType)) return fail('视频不存在。', 404);
+    const query = await signMediaLink(env.MATRIX_ACCESS_KEY, ['play', videoUrlId]);
+    return json({ path: '/api/media/' + videoUrlId + '?' + query });
+  }
+  if (videoUrlId) return fail('无效请求方法。', 405);
+  if (upload) return handleVideoUpload(request, env, upload[1], upload[2], url.searchParams, trustedOrigin);
   if (!env.DB || !env.MATRIX_TEAM) return fail('共享周报暂时不可用。', 503);
   const team = JSON.parse(env.MATRIX_TEAM);
   if (url.pathname === '/api/state' && request.method === 'GET') {
@@ -367,7 +499,10 @@ export default {
     } catch {
       response = fail('暂时无法读取或保存进展，请稍后重试。', 500);
     }
-    if (trusted) response.headers.set('Access-Control-Allow-Origin', origin);
+    if (trusted) {
+      response.headers.set('Access-Control-Allow-Origin', origin);
+      response.headers.set('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length');
+    }
     response.headers.set('Vary', 'Origin');
     return response;
   }

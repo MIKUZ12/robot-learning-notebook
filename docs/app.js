@@ -27,6 +27,10 @@ const mediaTypes = {
   image: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
   video: ['video/mp4', 'video/webm']
 };
+const megabyte = 1024 * 1024;
+const singleVideoLimit = 25 * megabyte;
+const videoLimit = 250;
+const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 let mediaPickerTarget;
 let localDatabase;
 const personPicker = document.querySelector('#person-picker');
@@ -365,6 +369,23 @@ async function showMedia(node, pendingFiles, play) {
   try {
     let file = pendingFiles?.get(id);
     if (!file && localWorkspace) file = await localMedia(id);
+    if (!file && workspaceKey && video) {
+      const { path } = await api('/api/video/' + id + '/play');
+      if (!node.isConnected) return;
+      node.addEventListener('error', () => {
+        node.hidden = true;
+        node.removeAttribute('src');
+        status.textContent = '视频加载失败，点击重试';
+        status.disabled = false;
+        status.hidden = false;
+      }, { once: true });
+      node.crossOrigin = 'anonymous';
+      node.src = apiOrigin + path;
+      node.hidden = false;
+      status.hidden = true;
+      if (play) await node.play().catch(() => {});
+      return;
+    }
     if (!file && workspaceKey) {
       const response = await fetch(apiOrigin + '/api/media/' + id, {
         headers: { 'X-Workspace-Key': workspaceKey }, credentials: 'omit'
@@ -523,7 +544,7 @@ function renderHelp() {
     '</ol><p>团队成员通过原填写链接共享星标和待办，切换周次时仍可查看。普通链接中的记录保存在当前标签页。</p>' +
     '<p>评分汇总使用每份周报里的「本周任务」清单。项目待办可以用来跟踪跨周工作。</p></section>' +
     '<section><h2>插入图片和视频</h2><p>把文件拖到想插入的正文位置，或把光标放好后按 <kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd> 粘贴。也可以点正文栏旁的「插入图片」或「插入视频」。附件会直接显示在正文中。</p>' +
-    '<p class="hint">图片支持 PNG、JPEG、WebP、GIF，每张最多 10 MB。视频支持 MP4、WebM，每段最多 25 MB。</p></section>' +
+    '<p class="hint">图片支持 PNG、JPEG、WebP、GIF，每张最多 10 MB。视频支持 MP4、WebM，每段最多 250 MB。保存时会显示大视频的上传进度。</p></section>' +
     '<section><h2>导入 Markdown</h2><p>按格式指南整理原始周报，也可以把指南和原始材料交给 coding agent。生成 <code>.md</code> 文件后，从「添加周报 → 导入 Markdown」打开，核对成员、项目、周次和任务清单，再点保存。</p>' +
     '<p><a class="text-link" href="./weekly-guideline.md" download>下载 Markdown 格式指南</a></p></section>' +
     '<section><h2>看评分汇总</h2><p>完成率取任务进度的平均值。两项任务分别为 50% 和 100% 时，周报完成率为 75%。团队汇总会把各份周报里的已评分任务一起取平均。已完成数统计达到 100% 的任务。</p></section>' +
@@ -816,10 +837,12 @@ async function addMedia(files, input, target, kind) {
       if ((kind && kind !== actualKind) || !mediaTypes[actualKind].includes(file.type)) {
         throw new Error('图片支持 PNG、JPEG、WebP、GIF，视频支持 MP4、WebM。');
       }
-      const limit = actualKind === 'video' ? 25 : 10;
-      if (!file.size || file.size > limit * 1024 * 1024) throw new Error('单个文件最多 ' + limit + ' MB。');
-      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
-      const id = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const limit = actualKind === 'video' ? videoLimit : 10;
+      if (!file.size || file.size > limit * megabyte) throw new Error('单个文件最多 ' + limit + ' MB。');
+      const bytes = actualKind === 'video' && file.size > singleVideoLimit
+        ? crypto.getRandomValues(new Uint8Array(32))
+        : new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+      const id = hex(bytes);
       const label = file.name.replace(/\.[^.]+$/, '').replace(/[\[\]\r\n]/g, '').slice(0, 160);
       const prefix = actualKind === 'video' ? 'video:' : '';
       entries.push({ id, file, tag: '![' + label + '](' + prefix + 'attachment:' + id + ')' });
@@ -864,6 +887,41 @@ function insertTransfer(input, range, transfer) {
   }
 }
 
+async function postAttachment(path, file, type) {
+  const response = await fetch(apiOrigin + path, {
+    method: 'POST', body: file, credentials: 'omit',
+    headers: { 'X-Workspace-Key': workspaceKey, 'Content-Type': type }
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.message || '附件上传失败，请重试。');
+  return result;
+}
+
+async function uploadLargeVideo(id, file, onProgress) {
+  const base = '/api/video/' + id;
+  const { complete, query, partBytes } = await api(base + '/start', { size: file.size, type: file.type });
+  if (complete) {
+    onProgress(100);
+    return;
+  }
+  if (typeof query !== 'string' || !Number.isSafeInteger(partBytes) || partBytes <= 0) {
+    throw new Error('无法开始上传视频，请重试。');
+  }
+  const parts = [];
+  try {
+    for (let offset = 0; offset < file.size; offset += partBytes) {
+      const end = Math.min(offset + partBytes, file.size);
+      const path = base + '/part?' + query + '&number=' + (parts.length + 1);
+      parts.push(await postAttachment(path, file.slice(offset, end), 'application/octet-stream'));
+      onProgress(Math.floor(100 * end / file.size));
+    }
+    await api(base + '/finish?' + query, { parts });
+  } catch (error) {
+    await api(base + '/abort?' + query, {}).catch(() => {});
+    throw error;
+  }
+}
+
 async function persistMedia(text) {
   const ids = new Set(Array.from(markdownLinks(text), ([, embedded, , value]) => embedded ? markdownMedia(value)?.id : null));
   const pending = [...editing.media].filter(([id]) => ids.has(id));
@@ -872,14 +930,14 @@ async function persistMedia(text) {
       await localMedia(id, file);
       continue;
     }
-    formMessage.textContent = '正在上传附件 ' + (index + 1) + ' / ' + pending.length + '…';
-    const response = await fetch(apiOrigin + '/api/media/' + id, {
-      method: 'POST', body: file, credentials: 'omit',
-      headers: { 'X-Workspace-Key': workspaceKey, 'Content-Type': file.type }
-    });
-    if (!response.ok) {
-      const result = await response.json().catch(() => ({}));
-      throw new Error(result.message || '附件上传失败，请重试。');
+    const position = (index + 1) + ' / ' + pending.length;
+    formMessage.textContent = '正在上传附件 ' + position + '…';
+    if (file.type.startsWith('video/') && file.size > singleVideoLimit) {
+      await uploadLargeVideo(id, file, (progress) => {
+        formMessage.textContent = '正在上传视频 ' + position + ' · ' + progress + '%';
+      });
+    } else {
+      await postAttachment('/api/media/' + id, file, file.type);
     }
   }
 }

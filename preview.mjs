@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { readdirSync, readFileSync } from 'node:fs';
 import worker from './dist/server/index.js';
@@ -41,11 +42,50 @@ const team = {
 };
 const port = Number(process.env.PREVIEW_PORT || 4173);
 const origin = 'http://127.0.0.1:' + port;
-const images = new Map();
+const objects = new Map();
+const uploads = new Map();
 const BUCKET = {
-  put(key, body, { httpMetadata }) { images.set(key, { body, httpMetadata }); },
-  get(key) { return images.get(key) ?? null; },
-  head(key) { return images.get(key) ?? null; }
+  put(key, body, { httpMetadata }) { objects.set(key, { body, size: body.byteLength, httpMetadata }); },
+  get(key, { range } = {}) {
+    const object = objects.get(key);
+    if (!object) return null;
+    return { ...object, body: range ? object.body.subarray(range.offset, range.offset + range.length) : object.body };
+  },
+  head(key) { return objects.get(key) ?? null; },
+  createMultipartUpload(key, { httpMetadata }) {
+    const uploadId = crypto.randomUUID();
+    uploads.set(uploadId, { key, httpMetadata, parts: new Map() });
+    return { uploadId };
+  },
+  resumeMultipartUpload(key, uploadId) {
+    const activeUpload = () => {
+      const upload = uploads.get(uploadId);
+      if (!upload || upload.key !== key) throw new Error('Upload does not exist');
+      return upload;
+    };
+    return {
+      async uploadPart(partNumber, body) {
+        const etag = crypto.randomUUID();
+        activeUpload().parts.set(partNumber, { body, etag });
+        return { partNumber, etag };
+      },
+      async complete(parts) {
+        const upload = activeUpload();
+        const buffers = parts.map(({ partNumber, etag }) => {
+          const part = upload.parts.get(partNumber);
+          if (!part || part.etag !== etag) throw new Error('Upload part does not exist');
+          return part.body;
+        });
+        BUCKET.put(key, Buffer.concat(buffers), { httpMetadata: upload.httpMetadata });
+        uploads.delete(uploadId);
+        return BUCKET.head(key);
+      },
+      async abort() {
+        activeUpload();
+        uploads.delete(uploadId);
+      }
+    };
+  }
 };
 const env = { DB, BUCKET, MATRIX_ACCESS_KEY: '1'.repeat(64), MATRIX_TEAM: JSON.stringify(team) };
 createServer(async (incoming, outgoing) => {
@@ -64,7 +104,11 @@ createServer(async (incoming, outgoing) => {
     });
     const response = await worker.fetch(request, env);
     outgoing.writeHead(response.status, Object.fromEntries(response.headers));
-    outgoing.end(Buffer.from(await response.arrayBuffer()));
+    if (response.body) {
+      const stream = Readable.fromWeb(response.body);
+      outgoing.on('close', () => stream.destroy());
+      stream.pipe(outgoing);
+    } else outgoing.end();
   } catch {
     outgoing.writeHead(500).end('Preview server error');
   }
