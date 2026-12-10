@@ -22,7 +22,10 @@
   </header>
   <div class="workspace">
     <div class="topbar">
-      <div id="mode-label" class="mode-label"></div>
+      <div class="workspace-mode">
+        <span id="mode-label" class="mode-label"></span>
+        <button id="team-link-control" class="secondary" type="button" hidden>进入团队</button>
+      </div>
       <div class="toolbar">
         <select id="person-picker" aria-label="选择填写成员" hidden></select>
         <div class="week-control" aria-label="选择周次">
@@ -46,6 +49,20 @@
         <p id="form-message" role="status"></p>
         <button class="secondary" type="button" data-close>取消</button>
         <button class="primary" type="submit">保存</button>
+      </footer>
+    </form>
+  </dialog>
+  <dialog id="team-link-dialog" aria-labelledby="team-link-title">
+    <form id="team-link-form">
+      <header class="dialog-head"><h2 id="team-link-title">进入团队</h2></header>
+      <div class="form-fields">
+        <p id="team-link-hint" class="hint">粘贴团队同事分享的完整链接。</p>
+        <label>团队链接<input id="team-link-input" type="url" autocomplete="off" spellcheck="false" aria-describedby="team-link-hint" required></label>
+      </div>
+      <footer class="dialog-actions">
+        <p id="team-link-message" role="status"></p>
+        <button id="team-link-cancel" class="secondary" type="button">关闭</button>
+        <button id="team-link-submit" class="primary" type="submit">打开团队周报</button>
       </footer>
     </form>
   </dialog>

@@ -29,6 +29,7 @@ h1, h2, h3, p { margin: 0; }
 .nav-link { display: inline-flex; align-items: center; padding-block: 20px; font-size: .92rem; color: var(--muted); white-space: nowrap; border-bottom: 1px solid transparent; }
 .nav-link:hover, .nav-link[aria-current] { color: var(--ink); border-color: var(--ink); }
 .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 15px 0; }
+.workspace-mode { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .mode-label { color: var(--muted); font-size: .85rem; white-space: nowrap; }
 .toolbar, .week-control { display: flex; align-items: center; gap: 8px; }
 .week-control, #person-picker, .primary, .secondary { background: transparent; border: 1px solid var(--line); min-height: 37px; border-radius: 3px; }

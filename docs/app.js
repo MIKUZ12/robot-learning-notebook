@@ -8,6 +8,12 @@ const editor = document.querySelector('#editor');
 const form = document.querySelector('#editor-form');
 const fields = document.querySelector('#form-fields');
 const formMessage = document.querySelector('#form-message');
+const modeLabel = document.querySelector('#mode-label');
+const teamLinkControl = document.querySelector('#team-link-control');
+const teamLinkDialog = document.querySelector('#team-link-dialog');
+const teamLinkInput = document.querySelector('#team-link-input');
+const teamLinkMessage = document.querySelector('#team-link-message');
+const toolbar = document.querySelector('.toolbar');
 const weekPicker = document.querySelector('#week-picker');
 const write = document.querySelector('#write');
 const markdownFile = document.querySelector('#markdown-file');
@@ -26,15 +32,20 @@ let localDatabase;
 const personPicker = document.querySelector('#person-picker');
 const keyStorage = 'robot-notebook-team-key';
 const personStorage = 'robot-notebook-team-member';
-const linkKey = location.hash.match(/^#team=([a-f0-9]{64})$/)?.[1];
-if (linkKey) {
-  sessionStorage.setItem(keyStorage, linkKey);
-  history.replaceState(null, '', location.pathname + location.search + '#matrix');
-}
+const inviteKey = (hash) => hash.match(/^#team=([a-f0-9]{64})$/)?.[1];
+const linkKey = inviteKey(location.hash);
+if (linkKey) sessionStorage.setItem(keyStorage, linkKey);
 const workspaceKey = sessionStorage.getItem(keyStorage);
+const pageUrl = new URL(location.href);
+if (workspaceKey) {
+  pageUrl.searchParams.set('workspace', 'team');
+  if (linkKey) pageUrl.hash = 'matrix';
+  if (pageUrl.href !== location.href) history.replaceState(null, '', pageUrl);
+}
 const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
 const apiOrigin = isLocal ? '' : 'https://robot-learning-notebook.speedyclover64.chatgpt.site';
-const urlParams = new URLSearchParams(location.search);
+const urlParams = pageUrl.searchParams;
+const needsTeamLink = !workspaceKey && urlParams.get('workspace') === 'team';
 const dateParts = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', dateStyle: 'short' });
 const format = new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', month: 'numeric', day: 'numeric' });
 
@@ -90,6 +101,64 @@ function syncUrl() {
   history.replaceState(null, '', url);
 }
 
+function teamLink(key) {
+  const url = new URL(location.pathname, location.origin);
+  url.searchParams.set('workspace', 'team');
+  url.hash = 'team=' + key;
+  return url.href;
+}
+
+function showTeamLinkDialog(link = '') {
+  const sharing = Boolean(link);
+  document.querySelector('#team-link-title').textContent = sharing ? '复制团队链接' : '进入团队';
+  document.querySelector('#team-link-hint').textContent = sharing
+    ? '请复制下方完整链接，仅分享给团队成员。'
+    : '粘贴团队同事分享的完整链接。';
+  document.querySelector('#team-link-submit').hidden = sharing;
+  teamLinkMessage.textContent = '';
+  teamLinkInput.readOnly = sharing;
+  teamLinkInput.value = link;
+  teamLinkDialog.showModal();
+  teamLinkInput.focus();
+  if (sharing) teamLinkInput.select();
+}
+
+teamLinkControl.addEventListener('click', async () => {
+  if (!workspaceKey || !state) {
+    showTeamLinkDialog();
+    return;
+  }
+  const link = teamLink(workspaceKey);
+  try {
+    await navigator.clipboard.writeText(link);
+    notify('团队链接已复制');
+  } catch {
+    showTeamLinkDialog(link);
+  }
+});
+document.querySelector('#team-link-cancel').addEventListener('click', () => teamLinkDialog.close());
+teamLinkDialog.addEventListener('close', () => { teamLinkInput.value = ''; });
+document.querySelector('#team-link-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (teamLinkInput.readOnly) return;
+  let key;
+  try {
+    const url = new URL(teamLinkInput.value.trim());
+    if (url.origin === location.origin || url.origin === 'https://manifold-sz.vercel.app' ||
+        (url.origin === 'https://mikuz12.github.io' && url.pathname.startsWith('/robot-learning-notebook/'))) {
+      key = inviteKey(url.hash);
+    }
+  } catch {
+    // The field below also supplies feedback for URLs rejected by the browser parser.
+  }
+  if (!key) {
+    teamLinkMessage.textContent = '请粘贴完整的团队链接。';
+    return;
+  }
+  teamLinkDialog.close();
+  location.replace(teamLink(key));
+});
+
 async function api(path, data) {
   const headers = { 'X-Workspace-Key': workspaceKey };
   if (data) headers['Content-Type'] = 'application/json';
@@ -135,6 +204,16 @@ async function load() {
   topbar.hidden = false;
   renderNav(view);
   state = undefined;
+  toolbar.hidden = needsTeamLink;
+  modeLabel.textContent = '';
+  teamLinkControl.hidden = Boolean(workspaceKey);
+  teamLinkControl.textContent = '进入团队';
+  if (needsTeamLink) {
+    document.title = '进入团队 · manifold-sz';
+    main.innerHTML = '<header class="report-heading"><h1>进入团队周报</h1>' +
+      '<p>请向团队同事获取完整的分享链接，然后点击「进入团队」粘贴链接。</p></header>';
+    return;
+  }
   renderWeek();
   write.hidden = true;
   main.innerHTML = '<p class="message" role="status">正在加载团队周报…</p>';
@@ -151,6 +230,7 @@ async function load() {
   } catch (error) {
     if (serial !== requestNumber) return;
     state = undefined;
+    teamLinkControl.hidden = false;
     main.innerHTML = '<p class="message" role="alert">' + h(error.message) +
       ' <button class="secondary" type="button" data-retry>重试</button></p>';
   }
@@ -422,7 +502,8 @@ function renderHelp() {
   clearMedia(main);
   main.innerHTML = '<article class="usage-guide">' +
     '<header class="page-heading"><h1>使用指南</h1></header>' +
-    '<section><h2>进入团队空间</h2><p>打开团队分享的填写链接，页面顶部显示「团队周报」，无需登录。普通链接直接打开矩阵，可在「管理」中添加成员和项目，填写内容保存在当前标签页。</p></section>' +
+    '<section><h2>进入团队空间</h2><p>打开同事分享的团队链接，页面顶部会显示「团队周报」。如果进入了本地周报，点「进入团队」并粘贴完整链接。</p>' +
+    '<p>分享时在团队周报顶部点「复制团队链接」，再发给团队成员。打开后的地址栏会隐藏团队凭据。</p></section>' +
     '<section><h2>查看和填写周报</h2><ol>' +
     '<li>先在右上角选择周次。矩阵里每行是一位成员，每列是一个项目，点已填写的格子可看正文。点「返回矩阵」可回到所选周的总览。</li>' +
     '<li>点「添加周报」，选择成员和项目，列出本周任务，勾选已完成的任务。</li>' +
@@ -476,7 +557,9 @@ function render() {
   clearMedia(main);
   main.innerHTML = content;
   main.querySelectorAll('img[data-media-id]').forEach((image) => showMedia(image));
-  document.querySelector('#mode-label').textContent = localWorkspace ? '本地周报' : '团队周报';
+  modeLabel.textContent = localWorkspace ? '本地周报' : '团队周报';
+  teamLinkControl.textContent = localWorkspace ? '进入团队' : '复制团队链接';
+  teamLinkControl.hidden = false;
   document.title = label + ' · manifold-sz';
   write.hidden = view === 'manage' || view === 'trash';
   personPicker.hidden = view !== 'mine';
@@ -1102,6 +1185,10 @@ weekPicker.addEventListener('change', () => {
   if (weekPicker.value) onChangeWeek(iso(monday(dateAt(weekPicker.value))));
 });
 window.addEventListener('hashchange', () => {
+  if (inviteKey(location.hash)) {
+    location.reload();
+    return;
+  }
   window.scrollTo(0, 0);
   load();
 });
