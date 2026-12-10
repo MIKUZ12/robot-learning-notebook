@@ -141,12 +141,15 @@ dialog::backdrop { background: #1e1b167a; }
 .task-list { display: grid; gap: 6px; }
 .task-edit { display: grid; grid-template-columns: 22px minmax(0, 1fr) 28px; align-items: center; gap: 8px; }
 .task-edit input[type="checkbox"] { width: 17px; height: 17px; margin: 0 2px; accent-color: var(--accent); }
+.task-progress { grid-column: 2 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 3rem; align-items: center; gap: 8px; }
+.task-progress input[type="range"] { height: 23px; margin: 0; padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
+.task-percent { text-align: right; color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
 .task-edit .icon-button { font-size: 1.15rem; color: var(--muted); }
 .task-edit .icon-button:hover { color: var(--ink); }
 .task-edit .icon-button:disabled { opacity: .4; cursor: default; }
 #live-score { display: block; margin: 6px 0 0; color: var(--accent); font-variant-numeric: tabular-nums; }
 .checklist { list-style: none; margin: 4px 0 0; padding: 0; }
-.checklist li { display: grid; grid-template-columns: 18px 1fr; gap: 6px; align-items: baseline; overflow-wrap: anywhere; }
+.checklist li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 6px; align-items: baseline; overflow-wrap: anywhere; }
 .checklist .mark { color: var(--accent); }
 .form-week, .local-hint { color: var(--muted); font-size: .84rem; }
 

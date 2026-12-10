@@ -60,6 +60,7 @@ const localWorkspace = !workspaceKey;
 const localStoragePrefix = 'robot-notebook-local:';
 let state;
 let requestNumber = 0;
+let refreshingWeek = false;
 let editing;
 let toastTimer;
 
@@ -73,8 +74,13 @@ const icons = {
 const icon = (key) => '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (Object.hasOwn(icons, key) ? icons[key] : '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16"/>') + '</svg>';
 const h = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const current = (active) => active ? ' aria-current="page"' : '';
-const percent = (done, total) => total ? (Math.round(1000 * done / total) / 10) + '%' : '—';
-const tally = (records) => records.reduce((sum, item) => item.total === null ? sum : { done: sum.done + item.done, total: sum.total + item.total, rated: sum.rated + 1 }, { done: 0, total: 0, rated: 0 });
+const taskProgress = (task) => task.progress ?? (task.done ? 100 : 0);
+const taskPoints = (tasks) => tasks.reduce((sum, task) => sum + taskProgress(task), 0);
+const entryPoints = (entry) => entry.tasks?.length === entry.total ? taskPoints(entry.tasks) : entry.done * 100;
+const percent = (points, total) => total ? (Math.round(10 * points / total) / 10) + '%' : '—';
+const tally = (records) => records.reduce((sum, item) => item.total === null ? sum : {
+  done: sum.done + item.done, points: sum.points + entryPoints(item), total: sum.total + item.total, rated: sum.rated + 1
+}, { done: 0, points: 0, total: 0, rated: 0 });
 const find = (memberId, projectId) => records().find((entry) => entry.member_id === memberId && entry.project_id === projectId);
 function records() { return state.entries; }
 const rosterLabels = { members: '成员', projects: '项目' };
@@ -268,7 +274,7 @@ function matrix() {
       if (!row && (member.id !== state.memberId || member.active === false || project.active === false)) return '<td></td>';
       const act = !row ? 'data-edit="' + project.id + '"' : 'data-go="#record/' + member.id + '/' + project.id + '"';
       return '<td><button type="button" class="matrix-cell cell-button" ' + act + ' aria-label="' + h(member.name + ' · ' + project.name + (row ? ' · 查看进展' : ' · 填写进展')) + '">' +
-        (row ? '<strong>' + h(row.progress.split('\n')[0]) + '</strong><em>' + (row.total ? row.done + '/' + row.total + ' · ' + percent(row.done, row.total) : '待评分') + '</em>' : '') + '</button></td>';
+        (row ? '<strong>' + h(row.progress.split('\n')[0]) + '</strong><em>' + (row.total ? row.done + '/' + row.total + ' · ' + percent(entryPoints(row), row.total) : '待评分') + '</em>' : '') + '</button></td>';
     }).join('');
     return '<tr><th scope="row">' + person + '</th>' + cells + '</tr>';
   }).join('');
@@ -279,11 +285,11 @@ function matrix() {
   return '<header class="report-heading"><h1>项目周报</h1><p>按项目和成员查看每周进展。</p></header>' + (projects.length ? projectStrip() : '') +
     '<section><div class="section-head"><h2>周进展矩阵</h2></div>' +
     '<div class="table-wrap" tabindex="0" aria-label="周进展矩阵"><table class="matrix' + (projects.length ? '' : ' matrix-empty') + '"><thead><tr><th scope="col">成员</th>' +
-    headings + '</tr></thead><tbody>' + rows + '</tbody></table></div><p class="legend">完成率按周报中的任务清单计算。</p></section>';
+    headings + '</tr></thead><tbody>' + rows + '</tbody></table></div><p class="legend">完成率取周报任务进度的平均值。</p></section>';
 }
 
 function scoreTag(entry) {
-  return '<span class="pill">' + (entry?.total ? entry.done + '/' + entry.total + ' · ' + percent(entry.done, entry.total) : entry ? '待评分' : '未填写') + '</span>';
+  return '<span class="pill">' + (entry?.total ? entry.done + '/' + entry.total + ' · ' + percent(entryPoints(entry), entry.total) : entry ? '待评分' : '未填写') + '</span>';
 }
 
 function renderMarkdown(text, editable = false) {
@@ -387,7 +393,8 @@ function recordCard(entry, member, project, axis) {
     '<h2><a href="#project/' + project.id + '">' + h(project.name) + '</a></h2>';
   const tasks = entry?.tasks?.length
     ? '<h3>本周任务</h3><ul class="checklist">' + entry.tasks.map((task) =>
-      '<li><span class="mark" role="img" aria-label="' + (task.done ? '已完成">✓' : '待完成">○') + '</span><span>' + h(task.text) + '</span></li>'
+      '<li><span class="mark" aria-hidden="true">' + (taskProgress(task) === 100 ? '✓' : '○') + '</span><span>' + h(task.text) +
+      '</span><span class="task-percent">' + taskProgress(task) + '%</span></li>'
     ).join('') + '</ul>' : '';
   return '<article class="card"><div class="card-top">' + title + scoreTag(entry) + '</div>' + tasks +
     (entry ? '<h3>本周进展</h3><div class="body-text">' + renderMarkdown(entry.progress) + '</div>' +
@@ -423,7 +430,7 @@ function projectPage(project) {
   const total = tally(entries);
   return projectStrip(project.id) + '<header class="page-heading"><div><div class="project-name"><h1>' + h(project.name) +
     '</h1>' + projectStar(project) + '</div><p>' + h(project.description) + '</p></div>' +
-    '<span class="pill">' + (total.total ? total.done + '/' + total.total + ' · ' + percent(total.done, total.total) : '暂无评分') + '</span></header>' +
+    '<span class="pill">' + (total.total ? total.done + '/' + total.total + ' · ' + percent(total.points, total.total) : '暂无评分') + '</span></header>' +
     projectTodoList(project) + '<div class="section-head"><h2>成员周报</h2></div>' +
     '<div class="cards">' + state.members.filter((member) => member.active !== false || find(member.id, project.id)).map((member) => recordCard(find(member.id, project.id), member, project, 'project')).join('') + '</div>';
 }
@@ -440,18 +447,18 @@ function summaryTable(groups, type) {
     const totals = tally(records().filter((entry) => entry[type + '_id'] === group.id));
     return '<tr><th scope="row"><a href="#' + type + '/' + h(group.id) + '">' + h(group.name) + '</a></th><td>' + totals.rated +
       '</td><td>' + (totals.total ? totals.done + ' / ' + totals.total : '—') + '</td><td><span class="meter">' +
-      (totals.total ? '<progress max="' + totals.total + '" value="' + totals.done + '" aria-label="完成率"></progress>' : '') +
-      percent(totals.done, totals.total) + '</span></td></tr>';
+      (totals.total ? '<progress max="' + totals.total * 100 + '" value="' + totals.points + '" aria-label="完成率"></progress>' : '') +
+      percent(totals.points, totals.total) + '</span></td></tr>';
   }).join('');
   return '<div class="table-wrap"><table class="summary-table"><thead><tr><th scope="col">' + (type === 'project' ? '项目' : '成员') +
-    '</th><th scope="col">已评分</th><th scope="col">完成 / 计划</th><th scope="col">完成率</th></tr></thead><tbody>' + result + '</tbody></table></div>';
+    '</th><th scope="col">已评分</th><th scope="col">已完成 / 任务数</th><th scope="col">完成率</th></tr></thead><tbody>' + result + '</tbody></table></div>';
 }
 
 function scores() {
   const total = tally(records());
-  return '<header class="page-heading"><div><h1>评分汇总</h1><p>汇总完成率 = 全部已完成任务数 ÷ 全部计划任务数。未评分的记录不计入。</p></div></header>' +
-    '<div class="card summary-total"><p class="hint">团队完成率</p><p class="big">' + percent(total.done, total.total) + '</p><p>' +
-    (total.total ? total.done + ' / ' + total.total + ' 项任务 · ' + total.rated + ' 条已评分记录' : '本周暂无评分') +
+  return '<header class="page-heading"><div><h1>评分汇总</h1><p>汇总完成率取所有已评分任务的进度平均值。</p></div></header>' +
+    '<div class="card summary-total"><p class="hint">团队完成率</p><p class="big">' + percent(total.points, total.total) + '</p><p>' +
+    (total.total ? '已完成 ' + total.done + ' / ' + total.total + ' 项任务 · ' + total.rated + ' 条已评分记录' : '本周暂无评分') +
     '</p></div><div class="section-head"><h2>按项目汇总</h2></div>' + summaryTable(visibleItems('projects'), 'project') +
     '<div class="section-head"><h2>按成员汇总</h2></div>' + summaryTable(visibleItems('members'), 'member');
 }
@@ -505,8 +512,8 @@ function renderHelp() {
     '<section><h2>进入团队空间</h2><p>打开同事分享的团队链接，页面顶部会显示「团队周报」。如果进入了本地周报，点「进入团队」并粘贴完整链接。</p>' +
     '<p>分享时在团队周报顶部点「复制团队链接」，再发给团队成员。打开后的地址栏会隐藏团队凭据。</p></section>' +
     '<section><h2>查看和填写周报</h2><ol>' +
-    '<li>先在右上角选择周次。矩阵里每行是一位成员，每列是一个项目，点已填写的格子可看正文。点「返回矩阵」可回到所选周的总览。</li>' +
-    '<li>点「添加周报」，选择成员和项目，列出本周任务，勾选已完成的任务。</li>' +
+    '<li>先在右上角选择周次。矩阵里每行是一位成员，每列是一个项目，点已填写的格子可看正文。团队矩阵在前台每 15 秒同步一次，切回标签页也会同步。点「返回矩阵」可回到所选周的总览。</li>' +
+    '<li>点「添加周报」，选择成员和项目，列出本周任务。拖动每项任务下方的滑块设置 0–100% 的进度，也可以勾选方框直接标为 100%。</li>' +
     '<li>填写本周进展，按需补充问题与风险、下周计划，然后点「保存」。</li>' +
     '</ol><p>要修改自己的周报，到「成员周报」选择自己的名字，找到对应项目，点「编辑周报」。</p></section>' +
     '<section><h2>星标和项目待办</h2><ol>' +
@@ -519,7 +526,7 @@ function renderHelp() {
     '<p class="hint">图片支持 PNG、JPEG、WebP、GIF，每张最多 10 MB。视频支持 MP4、WebM，每段最多 25 MB。</p></section>' +
     '<section><h2>导入 Markdown</h2><p>按格式指南整理原始周报，也可以把指南和原始材料交给 coding agent。生成 <code>.md</code> 文件后，从「添加周报 → 导入 Markdown」打开，核对成员、项目、周次和任务清单，再点保存。</p>' +
     '<p><a class="text-link" href="./weekly-guideline.md" download>下载 Markdown 格式指南</a></p></section>' +
-    '<section><h2>看评分汇总</h2><p>单份周报的完成率是已完成任务数除以计划任务数。「评分汇总」将任务数加总后再计算。例如两份周报分别完成 2/3 和 1/2，汇总就是 3/5，也就是 60%。</p></section>' +
+    '<section><h2>看评分汇总</h2><p>完成率取任务进度的平均值。两项任务分别为 50% 和 100% 时，周报完成率为 75%。团队汇总会把各份周报里的已评分任务一起取平均。已完成数统计达到 100% 的任务。</p></section>' +
     '<section><h2>管理成员、项目和周报</h2><p>在「管理」中可以新增、改名、移除或恢复成员和项目。移除后，已有周报仍可在对应周次查看。</p>' +
     '<p>删除单条周报时，打开矩阵中已填写的格子，点详情底部的「删除周报」。删除会把它从矩阵和评分汇总中移除，可到「管理 → 已删除周报」恢复。</p></section>' +
     '</article>';
@@ -678,16 +685,19 @@ function options(items, selected, label) {
   ).join('');
 }
 
-function taskRow({ text = '', done = false } = {}) {
-  return '<div class="task-edit"><input data-task-done type="checkbox"' + (done ? ' checked' : '') + '>' +
-    '<input data-task-text type="text" maxlength="200" required placeholder="例如：完成数据采集试跑" value="' + h(text) + '">' +
-    '<button class="icon-button" type="button" data-remove-task title="移除任务">×</button></div>';
+function taskRow(task = {}) {
+  const progress = taskProgress(task);
+  return '<div class="task-edit"><input data-task-done type="checkbox"' + (progress === 100 ? ' checked' : '') + '>' +
+    '<input data-task-text type="text" maxlength="200" required placeholder="例如：完成数据采集试跑" value="' + h(task.text) + '">' +
+    '<button class="icon-button" type="button" data-remove-task title="移除任务">×</button>' +
+    '<div class="task-progress"><input data-task-progress type="range" min="0" max="100" step="1" value="' + progress +
+    '" aria-valuetext="' + progress + '%"><span data-task-progress-value class="task-percent" aria-hidden="true">' + progress + '%</span></div></div>';
 }
 
 function taskValues() {
   return [...fields.querySelectorAll('.task-edit')].map((row) => ({
     text: row.querySelector('[data-task-text]').value.trim(),
-    done: row.querySelector('[data-task-done]').checked
+    progress: Number(row.querySelector('[data-task-progress]').value)
   }));
 }
 
@@ -695,10 +705,9 @@ function updateLiveScore() {
   const score = fields.querySelector('#live-score');
   if (!score) return;
   const planned = taskValues().filter((task) => task.text);
-  const done = planned.filter((task) => task.done).length;
   score.textContent = planned.length
-    ? '完成率 ' + done + ' / ' + planned.length + ' · ' + percent(done, planned.length)
-    : '写下本周任务，勾选已经完成的项。';
+    ? '完成率 ' + percent(taskPoints(planned), planned.length)
+    : '写下本周任务，再设置每项进度。';
 }
 
 function refreshTaskControls() {
@@ -707,6 +716,7 @@ function refreshTaskControls() {
     const item = '第 ' + (index + 1) + ' 项任务';
     row.querySelector('[data-task-text]').setAttribute('aria-label', item);
     row.querySelector('[data-task-done]').setAttribute('aria-label', '完成' + item);
+    row.querySelector('[data-task-progress]').setAttribute('aria-label', item + '进度');
     const remove = row.querySelector('[data-remove-task]');
     remove.setAttribute('aria-label', '移除' + item);
     remove.disabled = rows.length === 1;
@@ -1192,21 +1202,39 @@ window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);
   load();
 });
-setInterval(async () => {
-  if (!state || localWorkspace || document.hidden || editor.open || getRoute().view !== 'scores') return;
+function canRefreshWeek() {
+  return state && !localWorkspace && !document.hidden && !document.querySelector('dialog[open]') &&
+    ['matrix', 'scores'].includes(getRoute().view);
+}
+async function refreshVisibleWeek() {
+  if (refreshingWeek || !canRefreshWeek()) return;
   const selectedWeek = week;
   const currentRequest = requestNumber;
+  refreshingWeek = true;
   try {
     const updated = await api('/api/state?week=' + selectedWeek);
-    if (state && currentRequest === requestNumber && !localWorkspace && !editor.open && getRoute().view === 'scores' &&
+    if (currentRequest === requestNumber && canRefreshWeek() &&
         ['entries', 'members', 'projects'].some((key) => JSON.stringify(state[key]) !== JSON.stringify(updated[key]))) {
+      const scrollLeft = [...main.querySelectorAll('.table-wrap')].map((table) => table.scrollLeft);
+      const focus = document.activeElement;
+      const focusAttribute = main.contains(focus) &&
+        ['data-go', 'data-edit', 'data-project-star', 'href', 'aria-label'].find((attribute) => focus.hasAttribute(attribute));
       state = { ...updated, memberId: selectMember(updated.members) };
       render();
+      main.querySelectorAll('.table-wrap').forEach((table, index) => { table.scrollLeft = scrollLeft[index] ?? 0; });
+      if (focusAttribute) {
+        main.querySelector('[' + focusAttribute + '="' + CSS.escape(focus.getAttribute(focusAttribute)) + '"]')?.focus({ preventScroll: true });
+      }
     }
   } catch {
-    // Keep the visible summary while a background refresh is unavailable.
+    // Keep the displayed data while a background refresh is unavailable.
+  } finally {
+    refreshingWeek = false;
   }
-}, 15000);
+}
+setInterval(refreshVisibleWeek, 15000);
+document.addEventListener('visibilitychange', refreshVisibleWeek);
+window.addEventListener('focus', refreshVisibleWeek);
 fields.addEventListener('change', (event) => {
   const { name, value } = event.target;
   if (!['memberId', 'projectId'].includes(name)) return;
@@ -1224,7 +1252,17 @@ fields.addEventListener('change', (event) => {
   fields.querySelector('select[name="' + name + '"]').focus();
 });
 fields.addEventListener('input', (event) => {
-  if (event.target.tagName !== 'SELECT') {
+  const target = event.target;
+  if (target.matches('[data-task-done], [data-task-progress]')) {
+    const row = target.closest('.task-edit');
+    const done = row.querySelector('[data-task-done]');
+    const range = row.querySelector('[data-task-progress]');
+    if (target === done) range.value = done.checked ? 100 : 0;
+    done.checked = Number(range.value) === 100;
+    range.setAttribute('aria-valuetext', range.value + '%');
+    row.querySelector('[data-task-progress-value]').textContent = range.value + '%';
+  }
+  if (target.tagName !== 'SELECT') {
     editing.dirty = true;
     updateLiveScore();
     clearMedia();
@@ -1280,7 +1318,7 @@ form.addEventListener('submit', async (event) => {
     if (localWorkspace) {
       const saved = {
         member_id: memberId, project_id: projectId, tasks, progress, blockers, next_steps: nextSteps,
-        done: tasks.filter((task) => task.done).length, total: tasks.length, revision: revision + 1
+        done: tasks.filter((task) => task.progress === 100).length, total: tasks.length, revision: revision + 1
       };
       const others = records().filter((entry) => entry.member_id !== memberId || entry.project_id !== projectId);
       sessionStorage.setItem(localStoragePrefix + reportWeek, JSON.stringify([...others, saved]));

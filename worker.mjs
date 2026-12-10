@@ -186,12 +186,19 @@ async function saveEntry(db, data, team, bucket) {
   if (![progress, blockers, nextSteps].every((value) => typeof value === 'string' && value.length <= 5000) || !progress.trim()) {
     return fail('请填写本周进展，每栏最多 5000 个字符。', 400);
   }
-  if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > 30 || tasks.some((task) =>
-    !task || typeof task.text !== 'string' || !task.text.trim() || task.text.trim().length > 200 || typeof task.done !== 'boolean'
-  )) {
-    return fail('请填写 1–30 项任务，每项最多 200 字，勾选已经完成的任务。', 400);
+  if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > 30) {
+    return fail('请填写 1–30 项任务。', 400);
   }
-  const normalizedTasks = tasks.map(({ text, done }) => ({ text: text.trim(), done }));
+  const normalizedTasks = [];
+  for (const task of tasks) {
+    const value = task?.progress === undefined && typeof task?.done === 'boolean'
+      ? Number(task.done) * 100 : task?.progress;
+    if (typeof task?.text !== 'string' || !task.text.trim() || task.text.trim().length > 200 ||
+        !Number.isInteger(value) || value < 0 || value > 100) {
+      return fail('每项任务最多 200 字，进度须为 0–100 的整数。', 400);
+    }
+    normalizedTasks.push({ text: task.text.trim(), done: value === 100, progress: value });
+  }
   const done = normalizedTasks.filter((task) => task.done).length;
   const total = normalizedTasks.length;
   const [members, projects] = await Promise.all([
@@ -200,6 +207,14 @@ async function saveEntry(db, data, team, bucket) {
   const member = members.find((person) => person.id === memberId && person.active);
   const project = projects.find((item) => item.id === projectId && item.active);
   if (!member || !project) return fail('请选择仍在使用的成员和项目。', 400);
+  if (revision > 0 && tasks.some((task) => task.progress === undefined)) {
+    const existing = await db.prepare(
+      'SELECT tasks_json FROM entries WHERE week = ? AND member_id = ? AND project_id = ? AND revision = ?'
+    ).bind(week, memberId, projectId, revision).first();
+    if (existing?.tasks_json && JSON.parse(existing.tasks_json).some((task) => task.progress > 0 && task.progress < 100)) {
+      return fail('这条周报已使用百分比进度。请保留本次输入，刷新页面后再保存。', 409);
+    }
+  }
   const media = new Map([progress, blockers, nextSteps].flatMap((field) =>
     Array.from(field.matchAll(/!\[[^\]\n]{0,300}\]\((video:)?attachment:([0-9a-f]{64})\)/g),
       (match) => [match[2], match[1] ? 'video/' : 'image/'])));
